@@ -96,13 +96,12 @@ export const MAX_EXPLORER_REQUESTS_PER_SECOND = 20;
 const RATE_STEP_UP_MS = 10_000;
 /**
  * Servers used when the primary one fails or its hour of requests is spent, which is where most of
- * a long scan is read from. liquid.network answers 15 requests a second cleanly for a minute, but
- * what it limits is a longer window: two scans at 6 to 7 a second each ended after some 1,400
- * requests (four minutes) in a few 429s, then timeouts, then no answer to that IP for over an
- * hour. The rate it keeps up for hours is not measured yet; the ceiling stays low until it is.
+ * a long scan is read from. liquid.network answered evenly paced requests at 6 a second for 15
+ * minutes cleanly, and with a 429 after two minutes at 10. Two scans at 6 to 7 a second that went
+ * on through its 429s ended in no answer to that IP for over an hour.
  */
 const FALLBACK_EXPLORER_ORIGINS = new Set(["https://liquid.network"]);
-export const FALLBACK_EXPLORER_REQUESTS_PER_SECOND = 1;
+export const FALLBACK_EXPLORER_REQUESTS_PER_SECOND = 4;
 
 /**
  * Requests an hour the scanner allows itself on a server that caps them per IP. Without an API key
