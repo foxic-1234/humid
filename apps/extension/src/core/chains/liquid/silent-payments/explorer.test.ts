@@ -16,6 +16,7 @@ import {
 	INITIAL_EXPLORER_REQUESTS_PER_SECOND,
 	MAX_CONCURRENT_EXPLORER_REQUESTS,
 	MAX_EXPLORER_REQUESTS_PER_SECOND,
+	MAX_HOURLY_LIMIT_AVOID_MS,
 	pickExplorerApi,
 	probeUnreachableExplorers,
 	resetExplorerLimiterForTesting,
@@ -119,6 +120,32 @@ describe("explorer request limiter", () => {
 		expect(res.status).toBe(200);
 		expect(other.status).toBe(200);
 		expect(sentAt[1]! - sentAt[0]!).toBeGreaterThanOrEqual(950);
+	});
+});
+
+describe("a 429 from a server without an hourly cap", () => {
+	const realFetch = globalThis.fetch;
+
+	afterEach(() => {
+		globalThis.fetch = realFetch;
+		resetExplorerLimiterForTesting();
+	});
+
+	it("also holds back the requests that were waiting for their turn", async () => {
+		resetExplorerLimiterForTesting({ requestsPerSecond: 20 });
+		const sentAt: number[] = [];
+		globalThis.fetch = (async () => {
+			sentAt.push(Date.now());
+			return new Response("{}", { status: sentAt.length === 1 ? 429 : 200 });
+		}) as unknown as typeof fetch;
+
+		await Promise.all(
+			Array.from({ length: 4 }, (_, i) => fetchFromExplorer(`https://liquid.network/api/${i}`)),
+		);
+
+		expect(sentAt).toHaveLength(4);
+		// The pause after the first 429 is a second and up to a second more.
+		expect(sentAt[1]! - sentAt[0]!).toBeGreaterThanOrEqual(990);
 	});
 });
 
@@ -470,7 +497,7 @@ describe("hourly request budget", () => {
 		expect(explorerBudgetSpent("https://esplora.test/api")).toBe(false);
 	});
 
-	it("takes a 429 without Retry-After as the hour spent: no retry, and an hour away", async () => {
+	it("takes a 429 without Retry-After as the hour spent: no retry, and hours away", async () => {
 		status = 429;
 
 		const res = await fetchWithRetryAndBackoff(`${budgeted}/blocks/tip/height`);
@@ -482,6 +509,75 @@ describe("hourly request budget", () => {
 		expect(pickExplorerApi(apis)).toBe(fallback);
 		later(2 * 60_000);
 		expect(pickExplorerApi(apis)).toBe(budgeted);
+	});
+
+	it("stays away longer from a server that still refuses after the pause, until it answers", async () => {
+		const away = async (pause: number) => {
+			status = 429;
+			await spend(budgeted, 1);
+			later(pause - 60_000);
+			expect(pickExplorerApi(apis)).toBe(fallback);
+			later(2 * 60_000);
+			expect(pickExplorerApi(apis)).toBe(budgeted);
+		};
+		await away(HOURLY_LIMIT_AVOID_MS);
+		await away(2 * HOURLY_LIMIT_AVOID_MS);
+		await away(MAX_HOURLY_LIMIT_AVOID_MS);
+
+		status = 200;
+		await spend(budgeted, 1);
+		await away(HOURLY_LIMIT_AVOID_MS);
+	});
+
+	it("does not lengthen the pause for several requests refused at once", async () => {
+		status = 429;
+		await Promise.all([spend(budgeted, 1), spend(budgeted, 1), spend(budgeted, 1)]);
+
+		later(HOURLY_LIMIT_AVOID_MS + 60_000);
+		expect(pickExplorerApi(apis)).toBe(budgeted);
+	});
+
+	it("does not send the requests that were waiting when a 429 said the hour is spent", async () => {
+		resetExplorerLimiterForTesting({ hourlyBudget: 300, requestsPerSecond: Infinity });
+		status = 429;
+
+		const responses = await Promise.all(
+			Array.from({ length: 50 }, (_, i) => fetchFromExplorer(`${budgeted}/${i}`)),
+		);
+
+		expect(responses.every((res) => res.status === 429)).toBe(true);
+		expect(sent).toBeLessThanOrEqual(MAX_CONCURRENT_EXPLORER_REQUESTS);
+		// A request made after it still goes out.
+		const before = sent;
+		await spend(budgeted, 1);
+		expect(sent).toBe(before + 1);
+	});
+
+	it("keeps the pause's length across service worker restarts", async () => {
+		const scope = globalThis as { chrome?: unknown };
+		const session: Record<string, unknown> = {};
+		scope.chrome = {
+			storage: {
+				session: {
+					get: async (key: string) => ({ [key]: structuredClone(session[key]) }),
+					set: async (items: Record<string, unknown>) =>
+						Object.assign(session, structuredClone(items)),
+				},
+			},
+		};
+		try {
+			status = 429;
+			await spend(budgeted, 1);
+			resetExplorerLimiterForTesting(options);
+			await restoreExplorerLimiters();
+			later(HOURLY_LIMIT_AVOID_MS + 60_000);
+			await spend(budgeted, 1);
+
+			later(2 * HOURLY_LIMIT_AVOID_MS - 60_000);
+			expect(pickExplorerApi(apis)).toBe(fallback);
+		} finally {
+			delete scope.chrome;
+		}
 	});
 
 	it("counts what the explorers keep up for hours, not a burst", async () => {

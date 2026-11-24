@@ -108,7 +108,7 @@ export const FALLBACK_EXPLORER_REQUESTS_PER_SECOND = 4;
  * Blockstream answers 429 past 700 an hour (and 500,000 a month), with no Retry-After, and for
  * every path. The LWK wallet syncs through the same server from the same IP, so the scanner keeps
  * under half; the block windows in flight when its allowance runs out still finish, a hundred
- * requests or so. Measured with `scripts/explorerRateProbe.ts`.
+ * requests or so.
  */
 const HOURLY_REQUEST_BUDGETS = new Map<string, number>([["https://blockstream.info", 300]]);
 const BUDGET_WINDOW_MS = 60 * 60_000;
@@ -122,10 +122,13 @@ const HISTORY_BUDGET_SHARE = 0.5;
 const BUDGET_BUCKET_MS = 60_000;
 /**
  * How long a server with an hourly cap is left alone after a 429 without a Retry-After: its hour
- * is spent, by this wallet or by anything else behind the IP, and asking again only adds to it.
- * Blockstream answered again 44 minutes after a probe spent its hour at once.
+ * is spent, by this wallet or by anything else behind the IP. Blockstream, asked once a minute,
+ * answered again after 65 and 113 minutes, and once not within 150. The pause doubles, up to
+ * `MAX_HOURLY_LIMIT_AVOID_MS`, when the server still refuses after it, and starts over once the
+ * server answers.
  */
-export const HOURLY_LIMIT_AVOID_MS = 60 * 60_000;
+export const HOURLY_LIMIT_AVOID_MS = 2 * 60 * 60_000;
+export const MAX_HOURLY_LIMIT_AVOID_MS = 4 * 60 * 60_000;
 /** The request counts are saved for the next service worker at most this often. */
 const BUDGET_PERSIST_INTERVAL_MS = 2000;
 
@@ -150,6 +153,12 @@ type ExplorerLimiter = {
 	consecutiveRateLimits: number;
 	/** No request to this server starts before this time: set by a 429. */
 	cooldownUntil: number;
+	/** The pause the last 429 that said the hour is spent set; 0 once the server answered after it. */
+	hourlyPause: number;
+	/** When that pause ends: a 429 before then belongs to the same refusal. */
+	hourlyPauseUntil: number;
+	/** Number of such 429s: the requests that were waiting when one came are not sent. */
+	hourlyRefusals: number;
 	inFlight: number;
 	/** When the rate last changed: it steps up only after a clean `RATE_STEP_UP_MS`. */
 	lastRateChangeAt: number;
@@ -192,6 +201,8 @@ type PersistedLimiter = Pick<
 	| "avoidUntil"
 	| "budgetSpentUntil"
 	| "cooldownUntil"
+	| "hourlyPause"
+	| "hourlyPauseUntil"
 	| "probeAfter"
 	| "probedBackAt"
 	| "probeInterval"
@@ -248,6 +259,8 @@ function persistLimiter(limiter: ExplorerLimiter): void {
 		avoidUntil: limiter.avoidUntil,
 		budgetSpentUntil: limiter.budgetSpentUntil,
 		cooldownUntil: limiter.cooldownUntil,
+		hourlyPause: limiter.hourlyPause,
+		hourlyPauseUntil: limiter.hourlyPauseUntil,
 		probeAfter: limiter.probeAfter,
 		probedBackAt: limiter.probedBackAt,
 		probeInterval: limiter.probeInterval,
@@ -279,6 +292,9 @@ function limiterFor(url: string): ExplorerLimiter {
 			consecutiveFailures: 0,
 			consecutiveRateLimits: 0,
 			cooldownUntil: 0,
+			hourlyPause: 0,
+			hourlyPauseUntil: 0,
+			hourlyRefusals: 0,
 			inFlight: 0,
 			lastPersistedAt: 0,
 			lastRateChangeAt: Date.now(),
@@ -299,6 +315,8 @@ function limiterFor(url: string): ExplorerLimiter {
 			limiter.avoidUntil = Number(saved.avoidUntil) || 0;
 			limiter.cooldownUntil = Number(saved.cooldownUntil) || 0;
 			limiter.budgetSpentUntil = Number(saved.budgetSpentUntil) || 0;
+			limiter.hourlyPause = Number(saved.hourlyPause) || 0;
+			limiter.hourlyPauseUntil = Number(saved.hourlyPauseUntil) || 0;
 			limiter.probeAfter = Number(saved.probeAfter) || 0;
 			limiter.probedBackAt = Number(saved.probedBackAt) || 0;
 			limiter.probeInterval = Number(saved.probeInterval) || FALLBACK_PROBE_INTERVAL_MS;
@@ -340,6 +358,22 @@ function budgetUsed(limiter: ExplorerLimiter, now: number): number {
 		limiter.spent.shift();
 	}
 	return limiter.spent.reduce((sum, [, count]) => sum + count, 0);
+}
+
+/**
+ * A server with an hourly cap refused a request: it is left alone, for longer when it still
+ * refuses after the pause.
+ */
+function hourRefused(limiter: ExplorerLimiter): void {
+	limiter.hourlyRefusals++;
+	const now = Date.now();
+	if (now < limiter.hourlyPauseUntil) return;
+	limiter.hourlyPause =
+		limiter.hourlyPause === 0
+			? HOURLY_LIMIT_AVOID_MS
+			: Math.min(limiter.hourlyPause * 2, MAX_HOURLY_LIMIT_AVOID_MS);
+	limiter.hourlyPauseUntil = now + limiter.hourlyPause;
+	markBudgetSpent(limiter, limiter.hourlyPauseUntil);
 }
 
 /** The server's hour is spent until `until`: scans pick another explorer, or wait. */
@@ -563,8 +597,10 @@ const jitter = () => Math.random() * 1000;
 /**
  * One request to a block explorer: per server at most `MAX_CONCURRENT_EXPLORER_REQUESTS` run at
  * once and the server's adaptive rate start a second; after a 429 every request to that server
- * waits out a shared pause (Retry-After, else doubling up to 30 s, plus jitter). A 429, or a few
- * failures in a row, also has scans pick another public explorer for a while.
+ * waits out a shared pause (Retry-After, else doubling up to 30 s, plus jitter), the ones already
+ * waiting for their turn included. Where the 429 says the hour is spent, those are not sent at all
+ * and end as a 429 too. A 429, or a few failures in a row, also has scans pick another public
+ * explorer for a while.
  */
 export async function fetchFromExplorer(
 	url: string,
@@ -573,15 +609,19 @@ export async function fetchFromExplorer(
 ): Promise<Response> {
 	if (!limitersRestoredDone) await restoreLimiters();
 	const limiter = limiterFor(url);
+	const refusalsBefore = limiter.hourlyRefusals;
 	while (limiter.inFlight >= MAX_CONCURRENT_EXPLORER_REQUESTS) {
 		await new Promise<void>((resolve) => limiter.queue.push(resolve));
 	}
 	limiter.inFlight++;
 	try {
-		const startAt = Math.max(limiter.cooldownUntil, limiter.nextStartAt, Date.now());
-		limiter.nextStartAt = startAt + 1000 / limiter.rate;
-		const wait = startAt - Date.now();
-		if (wait > 0) await sleep(wait);
+		do {
+			if (limiter.hourlyRefusals !== refusalsBefore) return new Response(null, { status: 429 });
+			const startAt = Math.max(limiter.cooldownUntil, limiter.nextStartAt, Date.now());
+			limiter.nextStartAt = startAt + 1000 / limiter.rate;
+			const wait = startAt - Date.now();
+			if (wait > 0) await sleep(wait);
+		} while (limiter.hourlyRefusals !== refusalsBefore || limiter.cooldownUntil > Date.now());
 		countAgainstBudget(limiter);
 
 		let res: Response;
@@ -599,7 +639,7 @@ export async function fetchFromExplorer(
 			if (limiter.budget !== undefined && !timed) {
 				// The hourly cap, not a burst: no pause of seconds outlasts it, so requests are not
 				// held back to retry; the server is left alone instead.
-				markBudgetSpent(limiter, Date.now() + HOURLY_LIMIT_AVOID_MS);
+				hourRefused(limiter);
 				return res;
 			}
 			const pause =
@@ -618,6 +658,7 @@ export async function fetchFromExplorer(
 			limiter.consecutiveFailures = 0;
 			limiter.consecutiveRateLimits = 0;
 			limiter.probeAfter = 0;
+			if (Date.now() >= limiter.hourlyPauseUntil) limiter.hourlyPause = 0;
 			rateUp(limiter);
 		}
 		return res;

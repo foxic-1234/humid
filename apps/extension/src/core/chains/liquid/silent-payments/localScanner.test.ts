@@ -310,6 +310,37 @@ describe("Autonomous Wallet Scanner (localScanner)", () => {
 		expect((await getTrackedSilentPaymentUtxos()).map((u) => u.txid)).toEqual([validTx.txid]);
 	});
 
+	it("reads older blocks from the uncapped explorer even when the capped one's pause ends meanwhile", async () => {
+		resetExplorerLimiterForTesting({ hourlyBudget: 300, requestsPerSecond: Infinity });
+		const { blockTx, validTx } = buildPaymentTx(keys, 0x72);
+		const explorer = fakeExplorer(2000, { 1990: [blockTx] }, () => undefined);
+		const capped = buildExplorerApis(chain)[0]!;
+		globalThis.fetch = (async () => new Response("{}", { status: 429 })) as unknown as typeof fetch;
+		await fetchFromExplorer(`${capped}/blocks/tip/height`);
+		expect(explorerBudgetSpent(capped)).toBe(true);
+
+		const hosts: string[] = [];
+		globalThis.fetch = (async (input: string) => {
+			const url = new URL(input);
+			hosts.push(url.host);
+			// A header page of the first window: the capped explorer's pause ends before the listings.
+			if (url.pathname.endsWith("/blocks/1990")) {
+				setSystemTime(new Date(Date.now() + 24 * 60 * 60_000));
+			}
+			return explorer(input);
+		}) as unknown as typeof fetch;
+		try {
+			await saveSilentPaymentBirthday(chain.id, address, 101);
+			await syncFromExplorer({ chain, recipientKeys: keys, silentPaymentAddress: address });
+			expect(explorerBudgetSpent(capped)).toBe(false);
+		} finally {
+			setSystemTime();
+		}
+
+		expect(new Set(hosts)).toEqual(new Set(["liquid.network"]));
+		expect((await getTrackedSilentPaymentUtxos()).map((u) => u.txid)).toEqual([validTx.txid]);
+	});
+
 	it("does not start a run on an explorer whose hour is spent when there is no other", async () => {
 		resetExplorerLimiterForTesting({ hourlyBudget: 300, requestsPerSecond: Infinity });
 		// Not one of the public explorers, so it has no fallback; on a server with an hourly cap.

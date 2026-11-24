@@ -1723,8 +1723,10 @@ export async function syncFromExplorer(options: {
 			// blocks are still checked while it waits.
 			if (backfill) {
 				const uncapped = uncappedExplorerApi(explorerApis);
-				if (uncapped && uncapped !== explorerApi) {
+				if (uncapped) {
 					explorerApi = uncapped;
+					// Also when the run already reads from it: the capped server may come off its pause
+					// while the run lasts, and the listings would go to it.
 					ctx.explorerApis = [uncapped, ...explorerApis.filter((api) => api !== uncapped)];
 				}
 			}
