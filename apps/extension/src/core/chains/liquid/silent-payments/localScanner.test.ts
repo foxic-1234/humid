@@ -1226,6 +1226,63 @@ describe("Autonomous Wallet Scanner (localScanner)", () => {
 		expect((await getSilentPaymentBlockCursor(chain.id, address))?.height).toBe(130);
 	});
 
+	describe("a catch-up the explorer keeps refusing", () => {
+		/** Whether `promise` settles within `ms`. */
+		const settlesWithin = (promise: Promise<unknown>, ms: number) =>
+			Promise.race([
+				promise.then(() => true),
+				new Promise<boolean>((resolve) => setTimeout(() => resolve(false), ms)),
+			]);
+		/** The fake explorer, failing tip requests while `refuses` says so. */
+		const refusingTip = (refuses: () => boolean, requests: string[] = []) => {
+			const explorer = fakeExplorer(130, {}, () => undefined, requests);
+			return (async (input: string) => {
+				if (input.endsWith("/blocks/tip/height") && refuses()) {
+					requests.push(input);
+					return new Response("unavailable", { status: 503 });
+				}
+				return explorer(input);
+			}) as unknown as typeof fetch;
+		};
+
+		it("does not give up however many runs fail in a row", async () => {
+			let refusals = 40;
+			globalThis.fetch = refusingTip(() => refusals-- > 0);
+			await rescanFromExplorer({ birthdayHeight: 101, chain, silentPaymentAddress: address });
+
+			await startExplorerCatchUp({
+				chain,
+				maxBlocksPerRun: 10,
+				maxRetryDelayMs: 4,
+				recipientKeys: keys,
+				retryDelayMs: 1,
+				silentPaymentAddress: address,
+			});
+
+			expect((await getSilentPaymentBlockCursor(chain.id, address))?.height).toBe(130);
+		});
+
+		it("stops waiting as soon as the vault locks", async () => {
+			const requests: string[] = [];
+			globalThis.fetch = refusingTip(() => true, requests);
+			await rescanFromExplorer({ birthdayHeight: 101, chain, silentPaymentAddress: address });
+
+			const catchUp = startExplorerCatchUp({
+				chain,
+				lockCheckMs: 5,
+				recipientKeys: keys,
+				retryDelayMs: 60_000,
+				silentPaymentAddress: address,
+			});
+			while (!requests.some((p) => p.endsWith("/blocks/tip/height"))) {
+				await new Promise((resolve) => setTimeout(resolve, 5));
+			}
+			setSpStoreVaultForTesting(null);
+
+			expect(await settlesWithin(catchUp, 1_000)).toBe(true);
+		});
+	});
+
 	it("finds a payment to a label the restored wallet's list lost, and lists the label again", async () => {
 		const { blockTx, validTx } = buildPaymentTx(
 			keys,

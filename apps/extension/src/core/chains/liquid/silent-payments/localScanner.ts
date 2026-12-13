@@ -1901,15 +1901,39 @@ export async function rescanFromExplorer(options: {
 	setSilentPaymentLocalScanProgress(chain.id, silentPaymentAddress, null);
 }
 
-/** Pause before a catch-up retries a failed run, and how many failures in a row it tolerates. */
+/**
+ * Pause before a catch-up retries a failed run; each failure in a row doubles it, up to the cap.
+ * An explorer can refuse for an hour or two (a rate limit), so the catch-up waits it out.
+ */
 export const CATCH_UP_RETRY_DELAY_MS = 30_000;
-export const MAX_CATCH_UP_FAILURES = 10;
+export const MAX_CATCH_UP_RETRY_DELAY_MS = 10 * 60_000;
+/** How often a pause checks the vault, so a lock ends it and wipes the scan key copy. */
+const CATCH_UP_LOCK_CHECK_MS = 2_000;
+
+/** Wait `delayMs`, or less if the vault locks. */
+function pauseCatchUp(delayMs: number, lockCheckMs: number): Promise<void> {
+	return new Promise((resolve) => {
+		const end = () => {
+			clearTimeout(timer);
+			clearInterval(lockCheck);
+			resolve();
+		};
+		const timer = setTimeout(end, delayMs);
+		// The loop checks the vault again after the pause and stops there.
+		const lockCheck = setInterval(() => {
+			void isSilentPaymentStoreUnlocked().then((unlocked) => {
+				if (!unlocked) end();
+			});
+		}, lockCheckMs);
+	});
+}
 
 /**
- * Keep running `syncFromExplorer` until the cursor reaches the tip, a block fails, or the vault
- * locks, so a long backlog (an explicit rescan, a wallet offline for days) is not limited to one
- * run per portfolio refresh. One catch-up per account; a second call joins the running one, which
- * follows a rescan's reset cursor. The scan key copy it holds is wiped when it ends.
+ * Keep running `syncFromExplorer` until the cursor reaches the tip or the vault locks, so a long
+ * backlog (an explicit rescan, a wallet offline for days) is not limited to one run per portfolio
+ * refresh. A failed run is retried after a growing pause, however many fail. One catch-up per
+ * account; a second call joins the running one, which follows a rescan's reset cursor. The scan
+ * key copy it holds is wiped when it ends.
  */
 export function startExplorerCatchUp(options: {
 	chain: LiquidChainRecord;
@@ -1922,11 +1946,15 @@ export function startExplorerCatchUp(options: {
 	 */
 	restoredWallet?: RestoredWallet;
 	retryDelayMs?: number;
+	maxRetryDelayMs?: number;
+	lockCheckMs?: number;
 	silentPaymentAddress: string;
 }): Promise<void> {
 	const {
 		chain,
+		lockCheckMs = CATCH_UP_LOCK_CHECK_MS,
 		maxBlocksPerRun,
+		maxRetryDelayMs = MAX_CATCH_UP_RETRY_DELAY_MS,
 		recipientKeys,
 		restoredWallet,
 		retryDelayMs = CATCH_UP_RETRY_DELAY_MS,
@@ -1975,14 +2003,11 @@ export function startExplorerCatchUp(options: {
 					continue;
 				}
 				// A rate limit or an unreachable explorer passes: wait, then go on.
-				if (++failures > MAX_CATCH_UP_FAILURES) {
-					console.warn("[sp-local-scanner] Catch-up scan stopped after repeated failures");
-					return;
-				}
+				const delayMs = Math.min(maxRetryDelayMs, retryDelayMs * 2 ** Math.min(failures, 16));
+				failures++;
 				// Jittered, so wallets behind one IP that failed together do not retry together.
-				await new Promise((resolve) =>
-					setTimeout(resolve, retryDelayMs * (0.75 + Math.random() * 0.5)),
-				);
+				const jittered = delayMs * (0.75 + Math.random() * 0.5);
+				await pauseCatchUp(jittered, lockCheckMs);
 			}
 		} finally {
 			zeroizeBuffer(localKeys.scanKey.privateKey);
