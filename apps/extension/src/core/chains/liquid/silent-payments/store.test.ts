@@ -21,6 +21,11 @@ import {
 	type TrackedSilentPaymentUtxo,
 	updateSilentPaymentLabels,
 } from "./index";
+import {
+	getSilentPaymentSpentIndex,
+	saveSilentPaymentSpentIndex,
+	type SilentPaymentSpentIndex,
+} from "./store";
 import { useMemorySpStore } from "./storeTestStorage";
 
 const POLICY_ASSET = "b6f2d543a3f4ce8aa28607b1222515fa3781186079b6a5ca617801f3754aa30d";
@@ -632,5 +637,80 @@ describe("silent-payments store & persistence", () => {
 				txid: "c2".repeat(32),
 			});
 		});
+	});
+});
+
+const spend = (height: number) =>
+	[height.toString(16).padStart(64, "0"), 1_700_000_000, "30", height] as [
+		string,
+		number,
+		string,
+		number,
+	];
+const partKeys = (memory: Map<string, string>) =>
+	[...memory.keys()].filter((key) => key.includes("_part_")).toSorted();
+
+describe("spent index", () => {
+	const index = (): SilentPaymentSpentIndex => ({
+		parts: { 1: { a1: spend(1500) }, 2: { b2: spend(2500), c2: spend(2600) } },
+		salt: "11".repeat(32),
+		size: 3,
+	});
+
+	beforeEach(() => {
+		useMemorySpStore();
+	});
+
+	afterAll(() => {
+		setSpStoreVaultForTesting(null);
+	});
+
+	it("reads back every part it saved", async () => {
+		await saveSilentPaymentSpentIndex(CHAIN_ID, SP_ADDRESS, index());
+
+		expect(await getSilentPaymentSpentIndex(CHAIN_ID, SP_ADDRESS)).toEqual(index());
+	});
+
+	it("writes only the parts it is told changed", async () => {
+		const memory = useMemorySpStore();
+		await saveSilentPaymentSpentIndex(CHAIN_ID, SP_ADDRESS, index());
+		const changed = index();
+		changed.parts[1]!.d1 = spend(1600);
+		changed.parts[2]!.d2 = spend(2700);
+		changed.size = 5;
+
+		await saveSilentPaymentSpentIndex(CHAIN_ID, SP_ADDRESS, changed, [2]);
+
+		const read = await getSilentPaymentSpentIndex(CHAIN_ID, SP_ADDRESS);
+		expect(Object.keys(read!.parts[1]!)).toEqual(["a1"]);
+		expect(Object.keys(read!.parts[2]!).toSorted()).toEqual(["b2", "c2", "d2"]);
+		expect(partKeys(memory)).toHaveLength(2);
+	});
+
+	it("deletes a part left empty, and every part with the index", async () => {
+		const memory = useMemorySpStore();
+		await saveSilentPaymentSpentIndex(CHAIN_ID, SP_ADDRESS, index());
+		const emptied = index();
+		emptied.parts[1] = {};
+		emptied.size = 2;
+
+		await saveSilentPaymentSpentIndex(CHAIN_ID, SP_ADDRESS, emptied, [1]);
+
+		expect(partKeys(memory)).toHaveLength(1);
+		expect(Object.keys((await getSilentPaymentSpentIndex(CHAIN_ID, SP_ADDRESS))!.parts)).toEqual([
+			"2",
+		]);
+
+		await saveSilentPaymentSpentIndex(CHAIN_ID, SP_ADDRESS, null);
+
+		expect(memory.size).toBe(0);
+	});
+
+	it("is not used when a part it lists is missing", async () => {
+		const memory = useMemorySpStore();
+		await saveSilentPaymentSpentIndex(CHAIN_ID, SP_ADDRESS, index());
+		memory.delete(partKeys(memory)[0]!);
+
+		expect(await getSilentPaymentSpentIndex(CHAIN_ID, SP_ADDRESS)).toBeNull();
 	});
 });

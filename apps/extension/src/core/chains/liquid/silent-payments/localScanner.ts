@@ -59,7 +59,9 @@ import {
 	saveTrackedSilentPaymentUtxo,
 	setSilentPaymentLocalScanProgress,
 	type SilentPaymentBackfill,
+	type SilentPaymentIndexedSpend,
 	type SilentPaymentSpentIndex,
+	spentIndexPart,
 	type TrackedSilentPaymentUtxo,
 } from "./store";
 import type { SilentPaymentRecipientKeys } from "./types";
@@ -687,16 +689,16 @@ export function spentOutpointFingerprint(
 }
 
 /**
- * Add the spends of Taproot outputs in listed blocks to the index. Returns whether it changed; an
+ * Add the spends of Taproot outputs in listed blocks to the index. Returns the parts it changed; an
  * index that outgrows `MAX_SPENT_INDEX_ENTRIES` is emptied and marked `overflow`.
  */
 function indexSpends(
 	index: SilentPaymentSpentIndex,
 	headers: EsploraBlockHeader[],
 	listings: Array<PromiseSettledResult<BlockListing>>,
-): boolean {
-	if (index.overflow) return false;
-	let changed = false;
+): Set<number> {
+	const changed = new Set<number>();
+	if (index.overflow) return changed;
 	headers.forEach((header, i) => {
 		const listing = listings[i];
 		if (listing?.status !== "fulfilled") return;
@@ -712,18 +714,23 @@ function indexSpends(
 				) {
 					continue;
 				}
-				index.entries[spentOutpointFingerprint(index, input.txid, input.vout)] = [
+				const part = spentIndexPart(header.height);
+				const entries = (index.parts[part] ??= {});
+				const fingerprint = spentOutpointFingerprint(index, input.txid, input.vout);
+				if (!(fingerprint in entries)) index.size++;
+				entries[fingerprint] = [
 					tx.txid.toLowerCase(),
 					header.timestamp ?? null,
 					typeof tx.fee === "number" ? String(tx.fee) : null,
 					header.height,
 				];
-				changed = true;
+				changed.add(part);
 			}
 		}
 	});
-	if (Object.keys(index.entries).length > MAX_SPENT_INDEX_ENTRIES) {
-		index.entries = {};
+	if (index.size > MAX_SPENT_INDEX_ENTRIES) {
+		index.parts = {};
+		index.size = 0;
 		index.overflow = true;
 	}
 	return changed;
@@ -731,21 +738,38 @@ function indexSpends(
 
 /**
  * Drop the spends the index holds from blocks `fromHeight..toHeight`, which a rewind is about to
- * rescan: a spend in a replaced block must not outlive it. Returns whether the index changed.
+ * rescan: a spend in a replaced block must not outlive it. Returns the parts it changed.
  */
 function dropIndexedSpends(
 	index: SilentPaymentSpentIndex,
 	fromHeight: number,
 	toHeight: number,
-): boolean {
-	let changed = false;
-	for (const [key, [, , , height]] of Object.entries(index.entries)) {
-		if (height >= fromHeight && height <= toHeight) {
-			delete index.entries[key];
-			changed = true;
+): Set<number> {
+	const changed = new Set<number>();
+	for (const [partKey, entries] of Object.entries(index.parts)) {
+		const part = Number(partKey);
+		if (part < spentIndexPart(fromHeight) || part > spentIndexPart(toHeight)) continue;
+		for (const [fingerprint, [, , , height]] of Object.entries(entries)) {
+			if (height >= fromHeight && height <= toHeight) {
+				delete entries[fingerprint];
+				index.size--;
+				changed.add(part);
+			}
 		}
 	}
 	return changed;
+}
+
+/** The indexed spend of the outpoint with `fingerprint`, in whichever part holds it. */
+function findIndexedSpend(
+	index: SilentPaymentSpentIndex,
+	fingerprint: string,
+): SilentPaymentIndexedSpend | undefined {
+	for (const entries of Object.values(index.parts)) {
+		const spend = entries[fingerprint];
+		if (spend) return spend;
+	}
+	return undefined;
 }
 
 /**
@@ -763,7 +787,7 @@ async function checkSpends(ctx: ScanContext, outputs: TrackedSilentPaymentUtxo[]
 		const key = outpointKey(u.txid, u.outputIndex);
 		// A spend in a scanned block already marked it (and stopped watching it).
 		if (!ctx.unspent.has(key)) continue;
-		const spend = index.entries[spentOutpointFingerprint(index, u.txid, u.outputIndex)];
+		const spend = findIndexedSpend(index, spentOutpointFingerprint(index, u.txid, u.outputIndex));
 		if (!spend) {
 			await clearSilentPaymentSpendCheck(u.txid, u.outputIndex);
 			continue;
@@ -1440,8 +1464,11 @@ export async function syncFromExplorer(options: {
 						!(await unlessSuperseded(async () => {
 							await rollBackSilentPaymentBlocks(chain.id, silentPaymentAddress, fromHeight);
 							const index = ctx.spentIndex;
-							if (index && dropIndexedSpends(index, fromHeight, Infinity)) {
-								await saveSilentPaymentSpentIndex(chain.id, silentPaymentAddress, index);
+							const changed = index
+								? dropIndexedSpends(index, fromHeight, Infinity)
+								: new Set<number>();
+							if (index && changed.size > 0) {
+								await saveSilentPaymentSpentIndex(chain.id, silentPaymentAddress, index, changed);
 							}
 						}))
 					) {
@@ -1465,8 +1492,9 @@ export async function syncFromExplorer(options: {
 			) {
 				const [tipHeader] = await fetchBlockHeaders(explorerApi, tipHeight, tipHeight);
 				const spentIndex: SilentPaymentSpentIndex = {
-					entries: {},
+					parts: {},
 					salt: bytesToHex(randomBytes(32)),
+					size: 0,
 				};
 				const started: SilentPaymentBackfill = {
 					nextHash: tipHeader!.id,
@@ -1606,9 +1634,11 @@ export async function syncFromExplorer(options: {
 					),
 				);
 				const index = ctx.spentIndex;
-				if (backfill && index && indexSpends(index, headers, listings)) {
+				const changed =
+					backfill && index ? indexSpends(index, headers, listings) : new Set<number>();
+				if (index && changed.size > 0) {
 					await unlessSuperseded(() =>
-						saveSilentPaymentSpentIndex(chain.id, silentPaymentAddress, index),
+						saveSilentPaymentSpentIndex(chain.id, silentPaymentAddress, index, changed),
 					);
 				}
 				return listings;
@@ -1764,8 +1794,11 @@ export async function syncFromExplorer(options: {
 								// which rescanning them records again from the chain as it is now.
 								await rollBackSilentPaymentBlocks(chain.id, silentPaymentAddress, top + 1, height);
 								const index = ctx.spentIndex;
-								if (index && dropIndexedSpends(index, top + 1, height)) {
-									await saveSilentPaymentSpentIndex(chain.id, silentPaymentAddress, index);
+								const changed = index
+									? dropIndexedSpends(index, top + 1, height)
+									: new Set<number>();
+								if (index && changed.size > 0) {
+									await saveSilentPaymentSpentIndex(chain.id, silentPaymentAddress, index, changed);
 								}
 								await saveSilentPaymentBackfill(chain.id, silentPaymentAddress, rewound);
 							}))

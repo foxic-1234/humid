@@ -70,9 +70,24 @@ import {
 	PAYMENT_SATS,
 	spendOf,
 } from "./localScannerTestChain";
-import type { SilentPaymentSpentIndex } from "./store";
+import {
+	type SilentPaymentIndexedSpend,
+	type SilentPaymentSpentIndex,
+	spentIndexPart,
+} from "./store";
 import { useMemorySpStore } from "./storeTestStorage";
 import type { SilentPaymentRecipientKeys } from "./types";
+
+/** Put `spend` in the part of `index` that holds its block, as a scan does. */
+function addIndexedSpend(
+	index: SilentPaymentSpentIndex,
+	fingerprint: string,
+	spend: SilentPaymentIndexedSpend,
+): void {
+	const entries = (index.parts[spentIndexPart(spend[3])] ??= {});
+	if (!(fingerprint in entries)) index.size++;
+	entries[fingerprint] = spend;
+}
 
 // The extension loads LWK by fetching a wasm URL, which Bun cannot; tests use the bytes on disk.
 mock.module("../adapters/lwk/loadLwkWasm", () => ({ loadLwkWasm: async () => lwk }));
@@ -654,6 +669,52 @@ describe("Autonomous Wallet Scanner (localScanner)", () => {
 			});
 		});
 
+		it("writes only the part of the spent index its blocks fall in", async () => {
+			// Taproot spends in every tenth block of the gap, so each window adds to the index.
+			const txsByHeight: Record<number, BlockTx[]> = { ...baseChain };
+			for (let height = 110; height < 2000; height += 10) {
+				txsByHeight[height] = [
+					...(txsByHeight[height] ?? []),
+					spendOf(height.toString(16).padStart(64, "0"), "5120" + "77".repeat(32)),
+				];
+			}
+			globalThis.fetch = withChain(() => undefined, txsByHeight);
+			const memory = useMemorySpStore();
+			const written: string[] = [];
+			setSpStoreVaultForTesting({
+				deleteItem: async (key) => {
+					memory.delete(key);
+				},
+				getItem: async (key) => memory.get(key) ?? null,
+				setItem: async (key, value) => {
+					written.push(key);
+					memory.set(key, value);
+				},
+				updateItem: async () => {
+					throw new Error("unused");
+				},
+			});
+			await rescanFromExplorer({ birthdayHeight: 100, chain, silentPaymentAddress: address });
+
+			// Down to block 1000: the blocks of part 1 are all indexed.
+			let index: SilentPaymentSpentIndex | null = null;
+			for (let i = 0; i < 20 && !(index && index.parts[0]); i++) {
+				await run(100);
+				index = await getSilentPaymentSpentIndex(chain.id, address);
+			}
+			expect(Object.keys(index!.parts[1]!)).toHaveLength(100);
+			written.length = 0;
+
+			await run(500);
+
+			const partWrites = written.filter((key) => key.includes("_part_"));
+			expect(partWrites.length).toBeGreaterThan(0);
+			expect(partWrites.every((key) => key.endsWith("_part_0"))).toBe(true);
+			index = await getSilentPaymentSpentIndex(chain.id, address);
+			expect(Object.keys(index!.parts[1]!)).toHaveLength(100);
+			expect(index!.size).toBe(100 + Object.keys(index!.parts[0]!).length);
+		});
+
 		it("marks a found output spent by a block the backfill passed, without asking", async () => {
 			const spend = spendOf(recent.validTx.txid, recent.esploraTx.vout[0]!.scriptpubkey);
 			const requests: string[] = [];
@@ -820,8 +881,13 @@ describe("Autonomous Wallet Scanner (localScanner)", () => {
 			// one above its reach.
 			const index = (await getSilentPaymentSpentIndex(chain.id, address))!;
 			const fingerprint = (txid: string) => spentOutpointFingerprint(index, txid, 0);
-			index.entries[fingerprint(replaced)] = ["91".repeat(32), 1_700_000_000, "30", top + 5];
-			index.entries[fingerprint(kept)] = ["90".repeat(32), 1_700_000_000, "30", top + 15];
+			addIndexedSpend(index, fingerprint(replaced), [
+				"91".repeat(32),
+				1_700_000_000,
+				"30",
+				top + 5,
+			]);
+			addIndexedSpend(index, fingerprint(kept), ["90".repeat(32), 1_700_000_000, "30", top + 15]);
 			await saveSilentPaymentSpentIndex(chain.id, address, index);
 			await saveSilentPaymentBackfill(chain.id, address, { ...stalled, nextHash: "ff".repeat(32) });
 
@@ -860,8 +926,8 @@ describe("Autonomous Wallet Scanner (localScanner)", () => {
 			// Spent in a block the reorg replaces, and in one below its reach.
 			const index = (await getSilentPaymentSpentIndex(chain.id, address))!;
 			const fingerprint = (txid: string) => spentOutpointFingerprint(index, txid, 0);
-			index.entries[fingerprint(replaced)] = ["87".repeat(32), 1_700_000_000, "30", 1995];
-			index.entries[fingerprint(kept)] = ["86".repeat(32), 1_700_000_000, "30", 1985];
+			addIndexedSpend(index, fingerprint(replaced), ["87".repeat(32), 1_700_000_000, "30", 1995]);
+			addIndexedSpend(index, fingerprint(kept), ["86".repeat(32), 1_700_000_000, "30", 1985]);
 			await saveSilentPaymentSpentIndex(chain.id, address, index);
 			// The cursor's block is no longer the one at its height.
 			await saveSilentPaymentBlockCursor(chain.id, address, {
@@ -985,7 +1051,8 @@ describe("Autonomous Wallet Scanner (localScanner)", () => {
 				sha256(new TextEncoder().encode(`${recent.validTx.txid}:0`)).subarray(0, 8),
 			);
 			await saveSilentPaymentSpentIndex(chain.id, address, {
-				entries: { [plainKey]: [spendTxid, 1_700_000_000, null, 1998] },
+				parts: { 1: { [plainKey]: [spendTxid, 1_700_000_000, null, 1998] } },
+				size: 1,
 			} as unknown as SilentPaymentSpentIndex);
 
 			await run();

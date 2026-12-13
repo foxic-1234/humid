@@ -509,6 +509,22 @@ export async function saveSilentPaymentBackfill(
 	});
 }
 
+/** A spend in the spent index, by the fingerprint of the outpoint it spends. */
+export type SilentPaymentIndexedSpend = [
+	spentInTxid: string,
+	blockTime: number | null,
+	feeSats: string | null,
+	blockHeight: number,
+];
+
+/** Blocks per part of the spent index; a part is stored under its own key. */
+export const SPENT_INDEX_PART_BLOCKS = 1000;
+
+/** The part of the spent index that holds the spends mined at `height`. */
+export function spentIndexPart(height: number): number {
+	return Math.floor(height / SPENT_INDEX_PART_BLOCKS);
+}
+
 /**
  * Spends of Taproot outputs (every SP output is one) in the blocks scanned while a backfill runs,
  * keyed by a fingerprint of the spent outpoint: an output the backfill finds, or one tracked before
@@ -516,10 +532,10 @@ export async function saveSilentPaymentBackfill(
  * index outgrew its cap and was dropped; checks then ask the explorer.
  */
 export type SilentPaymentSpentIndex = {
-	entries: Record<
-		string,
-		[spentInTxid: string, blockTime: number | null, feeSats: string | null, blockHeight: number]
-	>;
+	/** Spends by part (see `spentIndexPart`), so a save writes only the parts that changed. */
+	parts: Record<number, Record<string, SilentPaymentIndexedSpend>>;
+	/** Spends in all parts; not stored. */
+	size: number;
 	overflow?: true;
 	/**
 	 * Hex key of the fingerprints, made with the index and kept only in the vault, so nobody can
@@ -528,42 +544,98 @@ export type SilentPaymentSpentIndex = {
 	salt: string;
 };
 
+/** What the index's own key holds; each part has a key of its own. */
+type StoredSpentIndexHead = {
+	overflow?: true;
+	parts: number[];
+	salt: string;
+};
+
 function buildSpentIndexKey(chainId: string, silentPaymentAddress: string): string {
 	return `${SP_SPENT_INDEX_KEY_PREFIX}${chainId}_${silentPaymentAddress.toLowerCase()}`;
 }
 
+function buildSpentIndexPartKey(indexKey: string, part: number): string {
+	return `${indexKey}_part_${part}`;
+}
+
+function isStoredSpentIndexHead(val: unknown): val is StoredSpentIndexHead {
+	const head = val as StoredSpentIndexHead | null;
+	return (
+		typeof head === "object" &&
+		head !== null &&
+		typeof head.salt === "string" &&
+		Array.isArray(head.parts) &&
+		head.parts.every((part) => Number.isSafeInteger(part))
+	);
+}
+
+/** The spent index, or null if there is none or it is not usable: then checks ask the explorer. */
 export async function getSilentPaymentSpentIndex(
 	chainId: string,
 	silentPaymentAddress: string,
 ): Promise<SilentPaymentSpentIndex | null> {
-	const val = await storeGetItem<SilentPaymentSpentIndex>(
-		buildSpentIndexKey(chainId, silentPaymentAddress),
+	const key = buildSpentIndexKey(chainId, silentPaymentAddress);
+	const head = await storeGetItem<unknown>(key);
+	// Without a salt its fingerprints could be ground.
+	if (!isStoredSpentIndexHead(head)) return null;
+	const index: SilentPaymentSpentIndex = { parts: {}, salt: head.salt, size: 0 };
+	if (head.overflow) index.overflow = true;
+	const stored = await Promise.all(
+		head.parts.map((part) => storeGetItem<unknown>(buildSpentIndexPartKey(key, part))),
 	);
-	// Without a salt its fingerprints could be ground: checks then ask the explorer instead.
-	return val &&
-		typeof val.entries === "object" &&
-		val.entries !== null &&
-		typeof val.salt === "string"
-		? val
-		: null;
+	for (const [i, entries] of stored.entries()) {
+		// A part that is missing (a save cut short) would hide the spends in its blocks.
+		if (typeof entries !== "object" || entries === null || Array.isArray(entries)) return null;
+		index.parts[head.parts[i]!] = entries as Record<string, SilentPaymentIndexedSpend>;
+		index.size += Object.keys(entries).length;
+	}
+	return index;
 }
 
+/**
+ * Save the spent index, or delete it with `null`. Only the `changedParts` are written (all parts
+ * without it), then the index's own key; parts it no longer has are deleted last. A save cut short
+ * leaves a part the index's key lists but the store lacks at worst, and that index is not used.
+ */
 export async function saveSilentPaymentSpentIndex(
 	chainId: string,
 	silentPaymentAddress: string,
 	index: SilentPaymentSpentIndex | null,
+	changedParts?: Iterable<number>,
 ): Promise<void> {
 	return withStoreLock(async () => {
 		const key = buildSpentIndexKey(chainId, silentPaymentAddress);
-		if (index !== null) {
-			await storeSetItem(key, index);
-			return;
-		}
 		const vault = await getVaultStorage();
 		if (!vault) {
-			throw new Error(`Secure vault is locked: cannot clear ${key}`);
+			throw new Error(`Secure vault is locked: cannot save ${key}`);
 		}
-		await vault.deleteItem(key);
+		const stored = await storeGetItem<unknown>(key);
+		const storedParts = isStoredSpentIndexHead(stored) ? stored.parts : [];
+		const parts = index
+			? Object.keys(index.parts)
+					.map(Number)
+					.filter((part) => Object.keys(index.parts[part]!).length > 0)
+			: [];
+		if (index) {
+			const kept = new Set(parts);
+			await Promise.all(
+				[...(changedParts ?? parts)]
+					.filter((part) => kept.has(part))
+					.map((part) => storeSetItem(buildSpentIndexPartKey(key, part), index.parts[part])),
+			);
+			const head: StoredSpentIndexHead = { parts, salt: index.salt };
+			if (index.overflow) head.overflow = true;
+			await storeSetItem(key, head);
+		} else {
+			await vault.deleteItem(key);
+		}
+		const kept = new Set(parts);
+		await Promise.all(
+			storedParts
+				.filter((part) => !kept.has(part))
+				.map((part) => vault.deleteItem(buildSpentIndexPartKey(key, part))),
+		);
 	});
 }
 
