@@ -148,10 +148,27 @@ export function createLiquidChainGroup(): LiquidChainGroup {
 			};
 		},
 		async scanPortfolio(target, previous) {
-			const snapshot = await getSyncWorkerClient().scanAndRead({
-				chain: target.chain,
-				descriptor: target.descriptor,
-			});
+			const snapshot = await getSyncWorkerClient()
+				.scanAndRead({ chain: target.chain, descriptor: target.descriptor })
+				.catch(async (lwkError: unknown) => {
+					// The SP scan does not need LWK: it goes on, and the refresh still fails with LWK's
+					// error. A restored wallet's first scan waits for LWK's history to choose its start.
+					const address = target.silentPaymentAddress;
+					if (
+						address &&
+						target.silentPaymentKeys &&
+						(!target.restoredWallet ||
+							(await getSilentPaymentBirthday(target.chain.id, address)) !== null)
+					) {
+						await augmentPortfolioWithSilentPayments(
+							{ assets: [], utxos: [] },
+							target.chain,
+							address,
+							target.silentPaymentKeys,
+						).catch(() => undefined);
+					}
+					throw lwkError;
+				});
 
 			// A restored wallet's first SP scan starts before its earliest LWK transaction and the date
 			// the user gave for it; the history is read only if that scan has no birthday yet.
