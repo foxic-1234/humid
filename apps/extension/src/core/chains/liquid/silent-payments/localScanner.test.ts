@@ -143,6 +143,31 @@ describe("Autonomous Wallet Scanner (localScanner)", () => {
 		expect(progress?.currentHeight).toBe(100);
 	});
 
+	it("takes a raw block from the fallback explorer when the one that listed it refuses", async () => {
+		const { blockTx, validTx } = buildPaymentTx(keys, 0x32);
+		const explorer = fakeExplorer(100, { 100: [blockTx] }, () => undefined);
+		const rawFrom: string[] = [];
+		globalThis.fetch = (async (input: string) => {
+			if (input.endsWith("/raw")) {
+				const host = new URL(input).host;
+				rawFrom.push(host);
+				if (host === "blockstream.info") return new Response("unavailable", { status: 503 });
+			}
+			return explorer(input);
+		}) as unknown as typeof fetch;
+
+		const res = await syncFromExplorer({
+			chain,
+			forceFromHeight: 100,
+			recipientKeys: keys,
+			silentPaymentAddress: address,
+		});
+
+		expect(res.status).toBe("synced");
+		expect(rawFrom.at(-1)).toBe("liquid.network");
+		expect((await getTrackedSilentPaymentUtxos()).map((u) => u.txid)).toEqual([validTx.txid]);
+	});
+
 	it("probes a fallback explorer that failed when a run starts, and uses it again once it answers", async () => {
 		const apis = buildExplorerApis(chain);
 		const fallback = apis.find((api) => api.startsWith("https://liquid.network"))!;

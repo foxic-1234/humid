@@ -901,7 +901,8 @@ async function scanListedBlock(
 	};
 
 	const found: TrackedSilentPaymentUtxo[] = [];
-	for (const { rawHex, tx } of await (prefetched ?? fetchRawBlockForScan(api, header, listed))) {
+	for (const { rawHex, tx } of await (prefetched ??
+		fetchRawBlockForScan(api, header, listed, ctx))) {
 		if (tx.vin[0]?.isCoinbase) continue;
 		found.push(
 			...(await scanTransaction({
@@ -999,14 +1000,30 @@ async function fetchRawBlock(
 
 /**
  * The raw block, whose transactions its header commits to, with the prevouts of its JSON listing.
- * Throws unless both describe `header`.
+ * Asked of the explorer that listed it, then of the other usable ones: any copy that matches the
+ * header will do. Throws unless both describe `header`.
  */
 async function fetchRawBlockForScan(
 	explorerApi: string,
 	header: EsploraBlockHeader,
 	listed: EsploraTransaction[],
+	ctx: Pick<ScanContext, "explorerApis">,
 ): Promise<Array<{ rawHex: string; tx: SpTransaction }>> {
-	const txs = await fetchRawBlock(explorerApi, header);
+	const apis = [
+		explorerApi,
+		...usableExplorerApis(ctx.explorerApis).filter((api) => api !== explorerApi),
+	];
+	let txs: Array<{ rawHex: string; tx: SpTransaction }> | undefined;
+	let lastError: unknown;
+	for (const api of apis) {
+		try {
+			txs = await fetchRawBlock(api, header);
+			break;
+		} catch (error) {
+			lastError = error;
+		}
+	}
+	if (!txs) throw lastError;
 	if (listed.length !== txs.length) {
 		throw new Error(
 			`Explorer lists ${listed.length} of ${txs.length} transactions in block ${header.id}`,
@@ -1661,7 +1678,7 @@ export async function syncFromExplorer(options: {
 						if (listing?.status !== "fulfilled") return undefined;
 						const { api, listed } = listing.value;
 						if (!listed.some((tx, j) => j > 0 && needsRawBlock(tx, ctx))) return undefined;
-						const raw = fetchRawBlockForScan(api, header, listed);
+						const raw = fetchRawBlockForScan(api, header, listed, ctx);
 						raw.catch(() => {});
 						return raw;
 					});
