@@ -116,10 +116,11 @@ const MAX_MEMPOOL_TXS_PER_RUN = 50;
  */
 const UNCONFIRMED_EXPIRY_MS = 2 * 60 * 60 * 1000;
 /**
- * Cap on the spent index of a backfill. About 0.5% of Liquid inputs spend a Taproot output, some
- * 4,000 a month of blocks; past the cap the index is dropped and checks ask the explorer.
+ * Cap on the spent index of a backfill. Mainnet blocks of late 2026 held 0.07 to 0.5 Taproot
+ * spends each: some 4,000 in the newest month of blocks, about 16,000 in the month before. Past the
+ * cap the index is dropped and checks ask the explorer.
  */
-const MAX_SPENT_INDEX_ENTRIES = 20_000;
+const MAX_SPENT_INDEX_ENTRIES = 200_000;
 
 export type EsploraBlockHeader = {
 	height: number;
