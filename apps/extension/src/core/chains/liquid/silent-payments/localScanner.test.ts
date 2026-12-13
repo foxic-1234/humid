@@ -1281,6 +1281,31 @@ describe("Autonomous Wallet Scanner (localScanner)", () => {
 
 			expect(await settlesWithin(catchUp, 1_000)).toBe(true);
 		});
+
+		it("goes on at once when a portfolio refresh gets through", async () => {
+			const requests: string[] = [];
+			let down = true;
+			globalThis.fetch = refusingTip(() => down, requests);
+			await rescanFromExplorer({ birthdayHeight: 101, chain, silentPaymentAddress: address });
+
+			const catchUp = startExplorerCatchUp({
+				chain,
+				maxBlocksPerRun: 10,
+				recipientKeys: keys,
+				retryDelayMs: 60_000,
+				silentPaymentAddress: address,
+			});
+			// The refusal pauses the catch-up for a minute; the refresh's own run gets through.
+			while (!requests.some((p) => p.endsWith("/blocks/tip/height"))) {
+				await new Promise((resolve) => setTimeout(resolve, 5));
+			}
+			expect(await settlesWithin(catchUp, 50)).toBe(false);
+			down = false;
+			await augmentPortfolioWithSilentPayments({ assets: [], utxos: [] }, chain, address, keys);
+
+			expect(await settlesWithin(catchUp, 1_000)).toBe(true);
+			expect((await getSilentPaymentBlockCursor(chain.id, address))?.height).toBe(130);
+		});
 	});
 
 	it("finds a payment to a label the restored wallet's list lost, and lists the label again", async () => {

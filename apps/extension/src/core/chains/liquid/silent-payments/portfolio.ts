@@ -4,7 +4,12 @@ import type {
 } from "../application/backends/LiquidWalletBackend";
 import type { LiquidChainRecord } from "../chains/LiquidChainRecord";
 import type { LiquidPortfolio, LiquidUtxoSnapshot } from "../contract";
-import { type RestoredWallet, startExplorerCatchUp, syncFromExplorer } from "./localScanner";
+import {
+	type RestoredWallet,
+	startExplorerCatchUp,
+	syncFromExplorer,
+	wakeExplorerCatchUp,
+} from "./localScanner";
 import {
 	getSilentPaymentLabels,
 	getTrackedSilentPaymentUtxos,
@@ -73,6 +78,10 @@ export async function augmentPortfolioWithSilentPayments(
 			}),
 		]);
 		clearTimeout(timer);
+		// The explorer answers again: a catch-up paused after failed runs ("Retry now") goes on now.
+		if (status !== "halted" && status !== "failed") {
+			wakeExplorerCatchUp(chain.id, silentPaymentAddress);
+		}
 		// A backlog longer than one run, a run still going, or a failed run keeps going in the
 		// background (a failure after a pause); its finds show up on the next refresh.
 		if (status !== "synced" && status !== "waiting") {

@@ -179,6 +179,8 @@ export type ExplorerScanResult = {
 
 const activeScanPromises = new Map<string, Promise<ExplorerScanResult>>();
 const activeCatchUps = new Map<string, Promise<void>>();
+/** Ends the pause of an account's catch-up between failed runs (see `wakeExplorerCatchUp`). */
+const catchUpWakers = new Map<string, () => void>();
 const lastMempoolScanAt = new Map<string, number>();
 /** Mempool txids already checked, per account; pruned to what is still in the mempool. */
 const seenMempoolTxids = new Map<string, Set<string>>();
@@ -1910,21 +1912,35 @@ export const MAX_CATCH_UP_RETRY_DELAY_MS = 10 * 60_000;
 /** How often a pause checks the vault, so a lock ends it and wipes the scan key copy. */
 const CATCH_UP_LOCK_CHECK_MS = 2_000;
 
-/** Wait `delayMs`, or less if the vault locks. */
-function pauseCatchUp(delayMs: number, lockCheckMs: number): Promise<void> {
+/**
+ * End the pause of the account's catch-up, if it is waiting to retry a failed run: a run that went
+ * through shows the explorer answers again. Does nothing when no catch-up waits.
+ */
+export function wakeExplorerCatchUp(chainId: string, silentPaymentAddress: string): void {
+	catchUpWakers.get(buildScanKey(chainId, silentPaymentAddress))?.();
+}
+
+/** Wait `delayMs`, or less if the vault locks or `wakeExplorerCatchUp` is called. */
+function pauseCatchUp(
+	scanKey: string,
+	delayMs: number,
+	lockCheckMs: number,
+): Promise<"elapsed" | "woken"> {
 	return new Promise((resolve) => {
-		const end = () => {
+		const end = (reason: "elapsed" | "woken") => {
 			clearTimeout(timer);
 			clearInterval(lockCheck);
-			resolve();
+			catchUpWakers.delete(scanKey);
+			resolve(reason);
 		};
-		const timer = setTimeout(end, delayMs);
+		const timer = setTimeout(() => end("elapsed"), delayMs);
 		// The loop checks the vault again after the pause and stops there.
 		const lockCheck = setInterval(() => {
 			void isSilentPaymentStoreUnlocked().then((unlocked) => {
-				if (!unlocked) end();
+				if (!unlocked) end("elapsed");
 			});
 		}, lockCheckMs);
+		catchUpWakers.set(scanKey, () => end("woken"));
 	});
 }
 
@@ -2007,7 +2023,7 @@ export function startExplorerCatchUp(options: {
 				failures++;
 				// Jittered, so wallets behind one IP that failed together do not retry together.
 				const jittered = delayMs * (0.75 + Math.random() * 0.5);
-				await pauseCatchUp(jittered, lockCheckMs);
+				if ((await pauseCatchUp(scanKey, jittered, lockCheckMs)) === "woken") failures = 0;
 			}
 		} finally {
 			zeroizeBuffer(localKeys.scanKey.privateKey);
