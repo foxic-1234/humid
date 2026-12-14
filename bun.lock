@@ -127,6 +127,14 @@
         "@tanstack/react-virtual": "^3.14.5",
       },
     },
+    "apps/tweak-server": {
+      "name": "@humid/tweak-server",
+      "version": "1.0.0",
+      "dependencies": {
+        "@humid/sp-core": "workspace:*",
+        "@noble/hashes": "1.8.0",
+      },
+    },
     "apps/web": {
       "name": "web",
       "version": "0.0.1",
@@ -440,6 +448,8 @@
     "@humid/smplx-compiler": ["@humid/smplx-compiler@workspace:packages/smplx-compiler"],
 
     "@humid/sp-core": ["@humid/sp-core@workspace:packages/sp-core"],
+
+    "@humid/tweak-server": ["@humid/tweak-server@workspace:apps/tweak-server"],
 
     "@humid/tx-manifest": ["@humid/tx-manifest@workspace:packages/tx-manifest"],
 

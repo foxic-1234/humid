@@ -31,7 +31,9 @@
 		"test": "bun test",
 		"test:watch": "bun test --watch",
 		"typecheck:packages": "tsc -p packages/tsconfig.json --noEmit",
-		"check": "bun run typecheck && bun run typecheck:packages && bun run web:typecheck && bun run lint && bun run format:check && bun run test",
+		"tweak-server:typecheck": "tsc -p apps/tweak-server/tsconfig.json --noEmit",
+		"tweak-server:start": "bun run apps/tweak-server/src/index.ts",
+		"check": "bun run typecheck && bun run typecheck:packages && bun run web:typecheck && bun run tweak-server:typecheck && bun run lint && bun run format:check && bun run test",
 		"check:wasm:lwk": "bun run scripts/checkWasm.ts lwk",
 		"check:wasm:smplx": "bun run scripts/checkWasm.ts smplx"
 	},

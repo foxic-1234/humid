@@ -1,0 +1,17 @@
+{
+	"name": "@humid/tweak-server",
+	"version": "1.0.0",
+	"private": true,
+	"description": "Silent Payments tweak index for Liquid (ELIP-352): serves per-block tweaks, never keys",
+	"type": "module",
+	"scripts": {
+		"start": "bun run src/index.ts",
+		"test": "bun test",
+		"typecheck": "tsc --noEmit"
+	},
+	"dependencies": {
+		"@humid/sp-core": "workspace:*",
+		"@noble/curves": "1.9.7",
+		"@noble/hashes": "1.8.0"
+	}
+}

@@ -1,0 +1,9 @@
+{
+	"extends": "../../tsconfig.json",
+	"compilerOptions": {
+		"tsBuildInfoFile": "../../node_modules/.cache/tsbuildinfo.tweak-server.json",
+		"paths": {},
+		"types": ["bun"]
+	},
+	"include": ["src", "test"]
+}
