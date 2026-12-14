@@ -39,6 +39,8 @@ export type LiquidChainSettings = {
 	policyAsset?: string;
 	backend: LiquidChainBackend;
 	explorerUrl?: string;
+	/** A Silent Payments tweak server, which speeds up scanning a long history. */
+	tweakServerUrl?: string;
 };
 
 export type LiquidChainRecord = ChainRecord<LiquidChainSettings> & {
@@ -91,6 +93,7 @@ const liquidChainRecordSchema = z.object({
 		policyAsset: z.string().min(1).optional(),
 		backend: liquidChainBackendSchema,
 		explorerUrl: z.string().min(1).optional(),
+		tweakServerUrl: z.string().min(1).optional(),
 	}),
 });
 

@@ -28,6 +28,16 @@ The extension finds its Silent Payments itself (`apps/extension/src/core/chains/
 - **Mempool transactions with a Taproot output.** Their raw hex is fetched whether they match or not, so no fetch reveals a match.
 - **Outputs the wallet owns, in the fallback above.** Each `/outspend` request names an output of the wallet, and the `/tx/{txid}` request after it the transaction that spent it. In normal operation no request names one: spends are found in the blocks scanned, and a reorg is handled by rescanning the replaced blocks.
 
+## With a tweak server
+
+A chain may name a Silent Payments tweak server (**Silent Payments tweak server** in the chain settings; `apps/tweak-server` runs one over elementsd). A backfill then reads the blocks the server has indexed from it, 500 at a time, instead of listing each block on the explorer. The scan near the tip, the mempool and every block the server has not indexed still come from the explorer.
+
+For each block the server sends its hash, its parent's hash and time, the tweak `input_hash · A` and the Taproot outputs of each transaction that can pay a Silent Payment, and every spend of a Taproot output. The server learns no key: the wallet computes `S = b_scan · tweak` itself, and every wallet asks for the same blocks. It sees the IP address and which ranges are scanned, as an explorer does.
+
+- **What is checked.** The answer must be well formed, hold exactly the blocks asked for, and link into one chain whose top is the block the backfill's anchor names (as an explorer's headers must). A block with an output the tweak matches, or with a spend of an output the wallet watches, is fetched raw from the explorer and checked against its hash and merkle root as above; the payment is matched and unblinded from that raw transaction, and a watched output is marked spent from it.
+- **What is not.** The server can leave out a tweak, an output or a spend: a payment is then missed, or a spend of an output the backfill finds is not seen (the output shows as unspent and its spend fails at broadcast), as with an explorer that lies about prevouts or the spent index. It can add a spend that did not happen to the spent index, which hides the output. A chain of its own fails the link to the anchor, a block of its own fails at the raw block: the run halts, and the server is left for 15 minutes, as it is when it does not answer or sends a malformed answer; the explorer takes over meanwhile.
+- **What the explorer learns.** Each window fetches two raw blocks, picked at random among blocks with a candidate transaction, with the blocks that matter among them: a window that pays the wallet looks like one that does not. A window with more blocks that matter than that fetches them all.
+
 ## Reducing the trust
 
-Set **Explorer URL** in the chain settings to an Esplora server you run (the scanner uses `<Explorer URL>/api`). A chain with its own explorer is scanned through that server alone, without public fallbacks, so all the trust above stays with your server.
+Set **Explorer URL** in the chain settings to an Esplora server you run (the scanner uses `<Explorer URL>/api`). A chain with its own explorer is scanned through that server alone, without public fallbacks, so all the trust above stays with your server. Run the tweak server yourself, over your own elementsd, for the same reason.

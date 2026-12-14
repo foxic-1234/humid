@@ -2,6 +2,7 @@ import {
 	deriveBlindingKey,
 	encodeTaprootAddress,
 	hasTaprootOutput,
+	matchTxForRecipient,
 	parseRawElementsBlock,
 	parseRawElementsTransaction,
 	precomputeLabelPoints,
@@ -64,6 +65,13 @@ import {
 	spentIndexPart,
 	type TrackedSilentPaymentUtxo,
 } from "./store";
+import {
+	buildTweakServerApi,
+	fetchTweakServerBlocks,
+	fetchTweakServerInfo,
+	type TweakServerBlock,
+	tweakServerServes,
+} from "./tweakServer";
 import type { SilentPaymentRecipientKeys } from "./types";
 import { type UnblindedOutput, unblindConfidentialOutput } from "./unblind";
 
@@ -75,6 +83,15 @@ export const DEFAULT_LOOKBACK_BLOCKS = 10;
  */
 export const RESTORED_MARGIN_BLOCKS = 24 * 60;
 export const RESTORED_LOOKBACK_BLOCKS = 30 * 24 * 60;
+/**
+ * Blocks a backfill asks a tweak server for at once, and raw blocks it fetches from the explorer
+ * for each such window, decoys included. A year of mainnet blocks then costs about a thousand
+ * requests to the server and two thousand to the explorer, instead of 600,000.
+ */
+export const TWEAK_SERVER_WINDOW_BLOCKS = 500;
+export const TWEAK_SERVER_RAW_BLOCKS_PER_WINDOW = 2;
+/** Blocks a run may take from a tweak server; its time budget ends it first. */
+const TWEAK_SERVER_BLOCKS_PER_RUN = 1_000_000;
 /** Hard cap on blocks per run; the time budget below usually ends a run first. */
 export const MAX_SCAN_BLOCKS_PER_RUN = 1000;
 /** A run stops taking new block windows after this long, so it fits between 1-minute refreshes. */
@@ -262,6 +279,7 @@ export function resetLocalScannerForTesting(): void {
 	scanRatesRestored = undefined;
 	persistedScanRates = {};
 	scanRatesPersistedAt = 0;
+	tweakServerPausedUntil.clear();
 	unblindOutput = unblindConfidentialOutput;
 }
 
@@ -547,6 +565,7 @@ async function scanTransaction({
 	recipientKeys,
 	silentPaymentAddress,
 	spendUnverified = false,
+	tweak,
 	tx,
 	unspent,
 }: {
@@ -566,6 +585,11 @@ async function scanTransaction({
 	silentPaymentAddress: string;
 	/** Found newest first: whether a later block spent it is checked afterwards. */
 	spendUnverified?: boolean;
+	/**
+	 * The transaction's tweak from a tweak server, matched against instead of the inputs (a raw
+	 * block has no prevouts); null when the server lists none, so the transaction cannot pay.
+	 */
+	tweak?: Uint8Array | null;
 	tx: SpTransaction;
 	unspent: WatchedOutpoints;
 }): Promise<TrackedSilentPaymentUtxo[]> {
@@ -579,18 +603,26 @@ async function scanTransaction({
 		{ blockHeight, blockTime, confirmed },
 		chain.settings.policyAsset,
 	);
-	if (!hasTaprootOutput(tx)) {
+	if (!hasTaprootOutput(tx) || tweak === null) {
 		return [];
 	}
 
-	await resolveMissingPrevouts(tx.vin, explorerApi);
+	if (!tweak) await resolveMissingPrevouts(tx.vin, explorerApi);
 
-	const matches = scanTxForRecipient(
-		tx,
-		recipientKeys.scanKey.privateKey,
-		recipientKeys.spendKey.publicKey,
-		labelMap,
-	);
+	const matches = tweak
+		? matchTxForRecipient(
+				tx,
+				tweak,
+				recipientKeys.scanKey.privateKey,
+				recipientKeys.spendKey.publicKey,
+				labelMap,
+			)
+		: scanTxForRecipient(
+				tx,
+				recipientKeys.scanKey.privateKey,
+				recipientKeys.spendKey.publicKey,
+				labelMap,
+			);
 	const discovered: TrackedSilentPaymentUtxo[] = [];
 
 	for (const match of matches) {
@@ -659,6 +691,16 @@ async function scanTransaction({
 
 	return discovered;
 }
+
+/**
+ * A window of blocks a backfill scans: their headers, and the scan of the block at an index. `server`
+ * names the tweak server the window came from.
+ */
+type ScanWindow = {
+	headers: EsploraBlockHeader[];
+	scan: (i: number, spendUnverified: boolean) => Promise<TrackedSilentPaymentUtxo[]>;
+	server?: string;
+};
 
 /** What one run of the scanner works with, shared by its block and spend checks. */
 type ScanContext = {
@@ -872,21 +914,17 @@ async function fetchListing(header: EsploraBlockHeader, ctx: ScanContext): Promi
 	throw lastError;
 }
 
-/** Scan one listed block; the raw block is fetched only if a transaction needs it. */
-async function scanListedBlock(
+/**
+ * A transaction's raw hex from another explorer's copy of `header`'s block. The block is fetched
+ * once, and only if an output fails to unblind; a block-level request names no transaction.
+ */
+function otherCopyOf(
 	header: EsploraBlockHeader,
-	{ api, listed }: BlockListing,
-	ctx: ScanContext,
-	spendUnverified: boolean,
-	/** The raw block, if its window already fetched it. */
-	prefetched?: Promise<Array<{ rawHex: string; tx: SpTransaction }>>,
-): Promise<TrackedSilentPaymentUtxo[]> {
-	// Esplora lists the coinbase first; it has no inputs to aggregate or spend.
-	if (!listed.some((tx, i) => i > 0 && needsRawBlock(tx, ctx))) return [];
-
-	// Fetched once, and only if an output fails to unblind; a block-level request names no transaction.
+	api: string,
+	ctx: Pick<ScanContext, "explorerApis">,
+): (txid: string) => Promise<string | null> {
 	let otherBlock: Promise<Map<string, string> | null> | undefined;
-	const otherCopy = async (txid: string) => {
+	return async (txid: string) => {
 		otherBlock ??= (async () => {
 			const other = usableExplorerApis(ctx.explorerApis).find((candidate) => candidate !== api);
 			if (!other) return null;
@@ -899,7 +937,21 @@ async function scanListedBlock(
 		})();
 		return (await otherBlock)?.get(txid) ?? null;
 	};
+}
 
+/** Scan one listed block; the raw block is fetched only if a transaction needs it. */
+async function scanListedBlock(
+	header: EsploraBlockHeader,
+	{ api, listed }: BlockListing,
+	ctx: ScanContext,
+	spendUnverified: boolean,
+	/** The raw block, if its window already fetched it. */
+	prefetched?: Promise<Array<{ rawHex: string; tx: SpTransaction }>>,
+): Promise<TrackedSilentPaymentUtxo[]> {
+	// Esplora lists the coinbase first; it has no inputs to aggregate or spend.
+	if (!listed.some((tx, i) => i > 0 && needsRawBlock(tx, ctx))) return [];
+
+	const otherCopy = otherCopyOf(header, api, ctx);
 	const found: TrackedSilentPaymentUtxo[] = [];
 	for (const { rawHex, tx } of await (prefetched ??
 		fetchRawBlockForScan(api, header, listed, ctx))) {
@@ -924,6 +976,159 @@ async function scanListedBlock(
 		);
 	}
 	return found;
+}
+
+/**
+ * Whether a tweak server's block holds something for the account: an output its tweak matches, or
+ * a spend of an output the account watches. Such a block is fetched raw and scanned like any other.
+ */
+function serverBlockNeedsRaw(block: TweakServerBlock, ctx: ScanContext): boolean {
+	if (block.spends.some(([txid, vout]) => ctx.unspent.has(outpointKey(txid, vout)))) return true;
+	return block.txs.some(
+		(t) =>
+			matchTxForRecipient(
+				{
+					txid: t.txid,
+					vin: [],
+					vout: t.outs.map(([outputIndex, xOnly]) => ({
+						outputIndex,
+						scriptPubKey: `5120${xOnly}`,
+					})),
+				},
+				hexToBytes(t.tweak),
+				ctx.recipientKeys.scanKey.privateKey,
+				ctx.recipientKeys.spendKey.publicKey,
+				ctx.labelMap,
+			).length > 0,
+	);
+}
+
+/**
+ * The blocks of a tweak server's window to fetch raw: those `needed`, topped up with candidate
+ * blocks (ones with a tweak) picked at random to `TWEAK_SERVER_RAW_BLOCKS_PER_WINDOW`. A window
+ * that pays the account fetches as many blocks as one that does not, so the explorer cannot tell
+ * which of them it is.
+ */
+function pickRawBlocks(blocks: TweakServerBlock[], needed: Set<number>): Set<number> {
+	const picked = new Set(needed);
+	const decoys = blocks.flatMap((b, i) => (b.txs.length > 0 && !needed.has(i) ? [i] : []));
+	const random = new Uint32Array(decoys.length);
+	crypto.getRandomValues(random);
+	for (let i = decoys.length - 1; i > 0; i--) {
+		const j = random[i]! % (i + 1);
+		[decoys[i], decoys[j]] = [decoys[j]!, decoys[i]!];
+	}
+	for (const i of decoys) {
+		if (picked.size >= TWEAK_SERVER_RAW_BLOCKS_PER_WINDOW) break;
+		picked.add(i);
+	}
+	return picked;
+}
+
+/** The raw block `header` names from the first usable explorer that has it. */
+async function fetchRawBlockFromAny(
+	header: EsploraBlockHeader,
+	ctx: Pick<ScanContext, "explorerApis">,
+): Promise<{ api: string; txs: Array<{ rawHex: string; tx: SpTransaction }> }> {
+	let lastError: unknown;
+	for (const api of usableExplorerApis(ctx.explorerApis)) {
+		try {
+			return { api, txs: await fetchRawBlock(api, header) };
+		} catch (error) {
+			lastError = error;
+		}
+	}
+	throw lastError;
+}
+
+/**
+ * Scan a raw block a tweak server's window fetched, matching each transaction by the tweak the
+ * server gave for it: the raw block has no prevouts to compute one from.
+ */
+async function scanServerBlock(
+	header: EsploraBlockHeader,
+	block: TweakServerBlock,
+	raw: { api: string; txs: Array<{ rawHex: string; tx: SpTransaction }> },
+	ctx: ScanContext,
+	spendUnverified: boolean,
+): Promise<TrackedSilentPaymentUtxo[]> {
+	const tweaks = new Map(block.txs.map((t) => [t.txid, t.tweak]));
+	const otherCopy = otherCopyOf(header, raw.api, ctx);
+	const found: TrackedSilentPaymentUtxo[] = [];
+	for (const { rawHex, tx } of raw.txs) {
+		if (tx.vin[0]?.isCoinbase) continue;
+		const tweak = tweaks.get(tx.txid ?? "");
+		found.push(
+			...(await scanTransaction({
+				blockHeight: header.height,
+				blockTime: header.timestamp ?? null,
+				chain: ctx.chain,
+				confirmed: true,
+				explorerApi: raw.api,
+				knownLabels: ctx.knownLabels,
+				labelMap: ctx.labelMap,
+				otherCopy,
+				rawHex,
+				recipientKeys: ctx.recipientKeys,
+				silentPaymentAddress: ctx.silentPaymentAddress,
+				spendUnverified,
+				tweak: tweak ? hexToBytes(tweak) : null,
+				tx,
+				unspent: ctx.unspent,
+			})),
+		);
+	}
+	return found;
+}
+
+/** Add a tweak server's Taproot spends to the index, as `indexSpends` does a listing's. */
+function indexServerSpends(
+	index: SilentPaymentSpentIndex,
+	blocks: TweakServerBlock[],
+): Set<number> {
+	const changed = new Set<number>();
+	if (index.overflow) return changed;
+	for (const block of blocks) {
+		for (const [txid, vout, spender, fee] of block.spends) {
+			const part = spentIndexPart(block.height);
+			const entries = (index.parts[part] ??= {});
+			const fingerprint = spentOutpointFingerprint(index, txid, vout);
+			if (!(fingerprint in entries)) index.size++;
+			entries[fingerprint] = [spender, block.time, fee, block.height];
+			changed.add(part);
+		}
+	}
+	if (index.size > MAX_SPENT_INDEX_ENTRIES) {
+		index.parts = {};
+		index.size = 0;
+		index.overflow = true;
+	}
+	return changed;
+}
+
+/** Tweak servers that failed, and until when a scan reads from the explorer instead. */
+const tweakServerPausedUntil = new Map<string, number>();
+const TWEAK_SERVER_PAUSE_MS = 15 * 60_000;
+
+/**
+ * The chain's tweak server, if it has one that answers, serves the chain's network, and has not
+ * failed lately; with the blocks it has indexed.
+ */
+async function resolveTweakServer(
+	chain: LiquidChainRecord,
+): Promise<{ api: string; low: number; high: number } | undefined> {
+	const api = buildTweakServerApi(chain);
+	if (!api || (tweakServerPausedUntil.get(api) ?? 0) > Date.now()) return undefined;
+	try {
+		const info = await fetchTweakServerInfo(api);
+		if (!tweakServerServes(info, chain) || info.startHeight === null || !info.tip) {
+			throw new Error("The tweak server does not serve this network");
+		}
+		return { api, low: info.startHeight, high: info.tip.height };
+	} catch {
+		tweakServerPausedUntil.set(api, Date.now() + TWEAK_SERVER_PAUSE_MS);
+		return undefined;
+	}
 }
 
 /** Block time and fee of a spending transaction, for the activity feed; best effort. */
@@ -1682,10 +1887,63 @@ export async function syncFromExplorer(options: {
 						raw.catch(() => {});
 						return raw;
 					});
-					return { headers, listings, raws };
+					const scan = (i: number, spendUnverified: boolean) => {
+						const listing = listings[i]!;
+						if (listing.status === "rejected") throw listing.reason;
+						return scanListedBlock(headers[i]!, listing.value, ctx, spendUnverified, raws[i]);
+					};
+					return { headers, listings, raws, scan };
 				})();
 				pending.catch(() => {});
 				return pending;
+			};
+			/**
+			 * Blocks `from..to` from the tweak server: its window's spends are indexed at once, as a
+			 * listing's are, and the raw blocks that matter (with decoys) are fetched from the explorer.
+			 */
+			const fetchServerWindow = async (
+				server: string,
+				from: number,
+				to: number,
+			): Promise<ScanWindow> => {
+				const blocks = await fetchTweakServerBlocks(server, from, to);
+				const headers: EsploraBlockHeader[] = blocks.map((b) => ({
+					height: b.height,
+					id: b.hash,
+					previousblockhash: b.prev || undefined,
+					timestamp: b.time,
+				}));
+				const needed = new Set<number>();
+				blocks.forEach((b, i) => {
+					if (serverBlockNeedsRaw(b, ctx)) needed.add(i);
+				});
+				const index = ctx.spentIndex;
+				const changed = backfill && index ? indexServerSpends(index, blocks) : new Set<number>();
+				if (index && changed.size > 0) {
+					await unlessSuperseded(() =>
+						saveSilentPaymentSpentIndex(chain.id, silentPaymentAddress, index, changed),
+					);
+				}
+				const raws = new Map(
+					[...pickRawBlocks(blocks, needed)].map((i) => {
+						const raw = fetchRawBlockFromAny(headers[i]!, ctx);
+						raw.catch(() => {});
+						return [i, raw] as const;
+					}),
+				);
+				return {
+					headers,
+					server,
+					scan: async (i, spendUnverified) => {
+						const raw = raws.get(i);
+						// A decoy is fetched only to be seen fetching it; its failure costs nothing.
+						if (!needed.has(i)) {
+							await raw?.catch(() => undefined);
+							return [];
+						}
+						return scanServerBlock(headers[i]!, blocks[i]!, await raw!, ctx, spendUnverified);
+					},
+				};
 			};
 
 			// 5. Forward from the cursor. Listings of a window are fetched in parallel, but blocks are
@@ -1764,9 +2022,36 @@ export async function syncFromExplorer(options: {
 			await nextWindow?.catch(() => undefined);
 
 			// 6. The backfill, newest first, with what is left of the run; the window below is fetched
-			// while one is scanned, as going forward.
-			const backfillWindow = (stopHeight: number, top: number, budget: number) =>
+			// while one is scanned, as going forward. Blocks a tweak server has indexed are read from it
+			// in long windows; the explorer serves the rest, and all of them if the server fails.
+			let tweakServer = backfill ? await resolveTweakServer(chain) : undefined;
+			if (tweakServer && maxBlocks === undefined) {
+				blocksLeft = Math.max(blocksLeft, TWEAK_SERVER_BLOCKS_PER_RUN);
+			}
+			const explorerBackfillWindow = (stopHeight: number, top: number, budget: number) =>
 				fetchWindow(Math.max(stopHeight, top - Math.min(SCAN_WINDOW_BLOCKS, budget) + 1), top);
+			const backfillWindow = (
+				stopHeight: number,
+				top: number,
+				budget: number,
+			): Promise<ScanWindow> => {
+				const server = tweakServer;
+				if (!server || top > server.high || top < server.low) {
+					return explorerBackfillWindow(stopHeight, top, budget);
+				}
+				const from = Math.max(
+					stopHeight,
+					server.low,
+					top - Math.min(TWEAK_SERVER_WINDOW_BLOCKS, budget) + 1,
+				);
+				const pending = fetchServerWindow(server.api, from, top).catch(() => {
+					tweakServerPausedUntil.set(server.api, Date.now() + TWEAK_SERVER_PAUSE_MS);
+					tweakServer = undefined;
+					return explorerBackfillWindow(stopHeight, top, budget);
+				});
+				pending.catch(() => {});
+				return pending;
+			};
 			// Older blocks are read from a server without an hourly cap, if one answers: the capped
 			// server's hour would go in half a minute. Without one, the search takes only a share of
 			// that hour, in windows that fit it (a block costs up to two requests), so the new
@@ -1780,20 +2065,26 @@ export async function syncFromExplorer(options: {
 					ctx.explorerApis = [uncapped, ...explorerApis.filter((api) => api !== uncapped)];
 				}
 			}
-			const historyBlocks = (blocks: number) =>
-				mayTakeWindow()
-					? Math.min(blocks, Math.floor(explorerHistoryAllowance(explorerApi) / 2))
-					: 0;
+			const historyBlocks = (blocks: number) => {
+				if (!mayTakeWindow()) return 0;
+				const allowance = explorerHistoryAllowance(explorerApi);
+				// A tweak server's window costs the explorer only its raw blocks.
+				if (tweakServer) return allowance >= TWEAK_SERVER_RAW_BLOCKS_PER_WINDOW * 2 ? blocks : 0;
+				return Math.min(blocks, Math.floor(allowance / 2));
+			};
 			let nextBackfillWindow =
 				backfill && !scanHaltedDueToError && !superseded && historyBlocks(blocksLeft) > 0
 					? backfillWindow(backfill.stopHeight, backfill.nextHeight, historyBlocks(blocksLeft))
 					: undefined;
 			let rewinds = 0;
+			let serverInUse: string | undefined;
 			while (nextBackfillWindow && backfill) {
 				const window = nextBackfillWindow;
 				nextBackfillWindow = undefined;
+				serverInUse = undefined;
 				try {
-					const { headers, listings, raws } = await window;
+					const { headers, scan, server } = await window;
+					serverInUse = server;
 					const low = headers[0]!.height;
 					const top = headers[headers.length - 1]!.height;
 					if (headers[headers.length - 1]!.id !== backfill.nextHash) {
@@ -1840,11 +2131,7 @@ export async function syncFromExplorer(options: {
 
 					const found: TrackedSilentPaymentUtxo[] = [];
 					for (let i = headers.length - 1; i >= 0; i--) {
-						const listing = listings[i]!;
-						if (listing.status === "rejected") {
-							throw listing.reason;
-						}
-						found.push(...(await scanListedBlock(headers[i]!, listing.value, ctx, true, raws[i])));
+						found.push(...(await scan(i, true)));
 					}
 					newlyDetectedUtxos.push(...found.filter((m) => !m.unblindFailed));
 					// Every block after them is in the index already, this window's included.
@@ -1875,6 +2162,10 @@ export async function syncFromExplorer(options: {
 					blocksLeft -= headers.length;
 					updateProgress("backfilling");
 				} catch (err) {
+					// A block the tweak server named that the explorer does not hold, or a chain of its
+					// own: the next runs read from the explorer for a while.
+					if (serverInUse)
+						tweakServerPausedUntil.set(serverInUse, Date.now() + TWEAK_SERVER_PAUSE_MS);
 					scanHaltedDueToError = true;
 					updateProgress("error", describeExplorerError(err, "Failed to scan block", explorerApis));
 					break;

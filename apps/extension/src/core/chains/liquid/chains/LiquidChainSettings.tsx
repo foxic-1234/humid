@@ -309,6 +309,20 @@ export function LiquidChainSettings({ chain, onChange }: LiquidChainSettingsProp
 				/>
 				<UiFieldDescription>Used for &ldquo;view on explorer&rdquo; links.</UiFieldDescription>
 			</UiField>
+
+			<UiField>
+				<UiFieldLabel htmlFor="liquid-tweak-server-url">Silent Payments tweak server</UiFieldLabel>
+				<UiInput
+					id="liquid-tweak-server-url"
+					placeholder="https://tweaks.example.com"
+					value={settings.tweakServerUrl ?? ""}
+					onChange={(event) => patchSettings({ tweakServerUrl: event.target.value || undefined })}
+				/>
+				<UiFieldDescription>
+					Optional. Speeds up scanning a long history: the server sends public per-block data and
+					never sees your keys. Payments are still checked against blocks from the explorer.
+				</UiFieldDescription>
+			</UiField>
 		</UiFieldGroup>
 	);
 }
