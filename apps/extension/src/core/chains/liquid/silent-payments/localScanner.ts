@@ -109,6 +109,11 @@ export const CATCH_UP_MAX_BLOCKS_PER_RUN = 5000;
  */
 export const BACKFILL_THRESHOLD_BLOCKS = 24 * 60;
 /**
+ * The same with a tweak server, which serves only a backfill: an hour of blocks already costs the
+ * explorer more requests than the server's window of 500.
+ */
+export const TWEAK_SERVER_BACKFILL_THRESHOLD_BLOCKS = 60;
+/**
  * How far a backfill steps back up when a block does not link to the one above it: Liquid blocks
  * are final after two confirmations, so a reorg never goes deeper.
  */
@@ -1720,10 +1725,15 @@ export async function syncFromExplorer(options: {
 			// to the start. Spends in the blocks scanned meanwhile go to a spent index: an output the
 			// backfill finds is checked against it at once, and outputs tracked before the gap, which
 			// may have been spent in it, once the backfill ends. No request names an output.
+			const usesTweakServer =
+				resolveScanSource(chain.settings).mode === "tweak-server" && !tweakServerPaused(chain);
+			const backfillThreshold = usesTweakServer
+				? TWEAK_SERVER_BACKFILL_THRESHOLD_BLOCKS
+				: BACKFILL_THRESHOLD_BLOCKS;
 			if (
 				forceFromHeight === undefined &&
 				!backfill &&
-				tipHeight - startHeight + 1 > BACKFILL_THRESHOLD_BLOCKS
+				tipHeight - startHeight + 1 > backfillThreshold
 			) {
 				const [tipHeader] = await fetchBlockHeaders(explorerApi, tipHeight, tipHeight);
 				const spentIndex: SilentPaymentSpentIndex = {

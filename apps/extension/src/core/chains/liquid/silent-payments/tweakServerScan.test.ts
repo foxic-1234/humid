@@ -211,6 +211,30 @@ describe("Scanning a long history with a tweak server", () => {
 		expect(explorer.filter((p) => p.includes("/outspend/") || p.includes("/tx/"))).toEqual([]);
 	});
 
+	it("reads a gap of a few hours from the server, and from the explorer while it is down", async () => {
+		const listed = (paths: string[]) => paths.filter((p) => /\/txs(\/\d+)?$/.test(p)).length;
+		const server: Server = { requests: [] };
+		const explorer: string[] = [];
+		install(baseChain, server, explorer);
+		await rescanFromExplorer({ birthdayHeight: 1900, chain, silentPaymentAddress: address });
+		await runToEnd();
+
+		expect(server.requests).toContain("/v1/blocks/1900/2000");
+		expect(listed(explorer)).toBe(0);
+		expect((await getUnspentSilentPaymentUtxos(chain.id, address)).map((u) => u.txid)).toEqual([
+			recent.validTx.txid,
+		]);
+
+		// A server that does not answer: the explorer lists the blocks, and the payment is found.
+		useMemorySpStore();
+		resetLocalScannerForTesting();
+		server.down = true;
+		await rescanFromExplorer({ birthdayHeight: 1900, chain, silentPaymentAddress: address });
+		await runToEnd();
+		expect(listed(explorer)).toBeGreaterThan(0);
+		expect(await getUnspentSilentPaymentUtxos(chain.id, address)).toHaveLength(1);
+	});
+
 	it("fetches as many raw blocks for a window that pays the wallet as for one that does not", async () => {
 		const server: Server = { requests: [] };
 		const explorer: string[] = [];
