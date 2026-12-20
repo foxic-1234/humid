@@ -27,6 +27,9 @@ export const BLIND_TAG = "LiquidSilentPayments/Blind";
 export const SHARED_SECRET_TAG = "BIP0352/SharedSecret";
 export const INPUTS_TAG = "BIP0352/Inputs";
 
+/** Scan-node protocol domain separation tag for BIP-340 Schnorr authentication */
+export const AUTH_TAG = "LiquidSilentPayments/Auth";
+
 /**
  * BIP-352 per-recipient-group limit.
  * A sender MUST fail if a recipient group exceeds K_MAX.
