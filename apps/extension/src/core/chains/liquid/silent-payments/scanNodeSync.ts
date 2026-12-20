@@ -1,12 +1,10 @@
 import { parseRawElementsTransaction, type SpTransaction, zeroizeBuffer } from "@humid/sp-core";
 
 import type { LiquidChainRecord } from "../chains/LiquidChainRecord";
-import { locateTx, resetChainProofForTesting } from "./chainProof";
+import { inBlockAt, inMempool, locateTx, resetChainProofForTesting } from "./chainProof";
 import {
 	buildExplorerApis,
 	fetchOutspend,
-	fetchTxHex,
-	fetchTxStatus,
 	fetchWithRetryAndBackoff,
 	pickExplorerApi,
 } from "./explorer";
@@ -227,25 +225,10 @@ async function applyEvent(event: ScanNodeEvent, options: SyncOptions): Promise<b
 			await markSilentPaymentUtxoSpent(event.txid, event.vout, outspend.txid, spend);
 			return true;
 		}
-		case "reorged": {
-			const [tx, outspend] = await Promise.all([
-				fetchTxStatus(explorerApi, event.txid),
-				fetchOutspend(explorerApi, event.txid, event.vout),
-			]);
-			if (!tx || !outspend) return false;
-			await rollBackSilentPaymentUtxo(event.txid, event.vout, {
-				fundingConfirmed: tx.confirmed,
-				spent: outspend.spent,
-			});
-			return true;
-		}
-		case "dropped": {
-			const tx = await fetchTxHex(explorerApi, event.txid);
-			if (!tx) return false;
-			if ("notFound" in tx) await forgetSilentPaymentUtxo(event.txid, event.vout);
-			else discard("the explorer still has the transaction");
-			return true;
-		}
+		case "reorged":
+			return applyReorg(event, options, explorerApi);
+		case "dropped":
+			return applyDrop(event, options, explorerApi, discard);
 		default:
 			return true;
 	}
@@ -298,6 +281,89 @@ async function applySentSpend(
 			: { confirmed: false }),
 		feeSats: explicitFeeSats(tx, chain.settings.policyAsset),
 	});
+	return true;
+}
+
+/** The account's tracked output `txid:vout`, if any. */
+async function trackedOutput(
+	{ chain, silentPaymentAddress }: SyncOptions,
+	txid: string,
+	vout: number,
+) {
+	const owner = silentPaymentAddress.toLowerCase();
+	const id = txid.toLowerCase();
+	return (await getTrackedSilentPaymentUtxos()).find(
+		(u) =>
+			u.chainId === chain.id &&
+			u.recipientAddress.toLowerCase() === owner &&
+			u.txid.toLowerCase() === id &&
+			u.outputIndex === vout,
+	);
+}
+
+/**
+ * A `reorged` event: the block of the output, or of its spend, left the chain. What the wallet
+ * recorded is checked against the explorer without naming the output: the funding transaction must
+ * still be in the explorer's block at the height recorded, and the spend in its block or in the
+ * mempool (a reorganized-out spend goes back there). What no longer holds is rolled back; a later
+ * event or scan records the new block.
+ */
+async function applyReorg(
+	event: ScanNodeEvent,
+	options: SyncOptions,
+	explorerApi: string,
+): Promise<boolean> {
+	const utxo = await trackedOutput(options, event.txid, event.vout);
+	if (!utxo) return true;
+	let fundingConfirmed = utxo.confirmed === true;
+	if (utxo.confirmed && utxo.blockHeight !== undefined) {
+		const inBlock = await inBlockAt(explorerApi, utxo.txid, utxo.blockHeight);
+		if (inBlock === null) return false;
+		fundingConfirmed = inBlock;
+	} else if (utxo.confirmed) {
+		// A record without its height: back in the mempool proves its block left the chain.
+		const pending = await inMempool(explorerApi, utxo.txid);
+		if (pending === null) return false;
+		fundingConfirmed = !pending;
+	}
+	let spent = utxo.spent === true;
+	if (utxo.spent && utxo.spentInTxid) {
+		const inBlock =
+			utxo.spentBlockHeight !== undefined
+				? await inBlockAt(explorerApi, utxo.spentInTxid, utxo.spentBlockHeight)
+				: false;
+		if (inBlock === null) return false;
+		if (inBlock) spent = true;
+		else {
+			const pending = await inMempool(explorerApi, utxo.spentInTxid);
+			if (pending === null) return false;
+			spent = pending;
+		}
+	}
+	await rollBackSilentPaymentUtxo(utxo.txid, utxo.outputIndex, { fundingConfirmed, spent });
+	return true;
+}
+
+/**
+ * A `dropped` event: an unconfirmed payment left the mempool without being mined. It is forgotten
+ * if the explorer's mempool does not list it either, asked without naming it.
+ */
+async function applyDrop(
+	event: ScanNodeEvent,
+	options: SyncOptions,
+	explorerApi: string,
+	discard: (why: string) => void,
+): Promise<boolean> {
+	const utxo = await trackedOutput(options, event.txid, event.vout);
+	if (!utxo) return true;
+	if (utxo.confirmed) {
+		discard("the output is recorded as mined");
+		return true;
+	}
+	const pending = await inMempool(explorerApi, utxo.txid);
+	if (pending === null) return false;
+	if (pending) discard("the explorer's mempool still has the transaction");
+	else await forgetSilentPaymentUtxo(utxo.txid, utxo.outputIndex);
 	return true;
 }
 

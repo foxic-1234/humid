@@ -714,10 +714,6 @@ describe("scan node client and event sync", () => {
 			(answer: Response) =>
 			({ url }: Call) =>
 				url.pathname.includes("/outspend/") ? answer : null;
-		const txStatus =
-			(txid: string, answer: Response) =>
-			({ url }: Call) =>
-				url.pathname.endsWith(`/tx/${txid}/status`) ? answer : null;
 
 		it("marks a UTXO spent when the explorer confirms the spend", async () => {
 			const txid = "aa".repeat(32);
@@ -773,23 +769,33 @@ describe("scan node client and event sync", () => {
 			expect((await tracked(txid))?.spent).toBe(false);
 		});
 
-		it("rolls back the confirmation of a reorged transaction the explorer sees unconfirmed", async () => {
+		const B251 = "a5".repeat(32);
+		const B260 = "a6".repeat(32);
+		/** Requests that name a transaction rather than a block. */
+		const namingTx = (calls: Call[]) =>
+			calls.filter((c) => c.url.hostname !== "localhost" && /\/tx\//.test(c.url.pathname));
+
+		it("rolls back the confirmation of a payment its block no longer lists", async () => {
 			const txid = "cc".repeat(32);
-			await saveUtxo(txid);
-			mockNetwork({ events: [{ seq: 8, txid, type: "reorged", vout: 0 }] });
+			await saveUtxo(txid, { blockHeight: 251 });
+			const calls = mockNetwork({
+				chainView: { blocks: { 251: { hash: B251, time: 1, txids: ["01".repeat(32)] } } },
+				events: [{ seq: 8, txid, type: "reorged", vout: 0 }],
+			});
 
 			await sync();
 
 			expect(await tracked(txid)).toMatchObject({ blockTime: null, confirmed: false });
 			expect(await cursor()).toBe(8);
+			expect(namingTx(calls)).toEqual([]);
 		});
 
-		it("ignores a reorged event while the explorer still sees the transaction confirmed", async () => {
+		it("ignores a reorged event while the payment's block still lists it", async () => {
 			const txid = "ff".repeat(32);
-			await saveUtxo(txid);
+			await saveUtxo(txid, { blockHeight: 251 });
 			mockNetwork({
+				chainView: { blocks: { 251: { hash: B251, time: 1, txids: [txid] } } },
 				events: [{ seq: 9, txid, type: "reorged", vout: 0 }],
-				route: txStatus(txid, json({ block_height: 255, confirmed: true })),
 			});
 
 			await sync();
@@ -798,30 +804,59 @@ describe("scan node client and event sync", () => {
 			expect(await cursor()).toBe(9);
 		});
 
-		it("makes a spent UTXO unspent when the explorer shows its spend reorged out", async () => {
-			const txid = "c3".repeat(32);
-			await saveUtxo(txid, { spent: true, spentInTxid: "d4".repeat(32) });
+		it("rolls back a payment recorded without its height only once it is back in the mempool", async () => {
+			const kept = "f1".repeat(32);
+			const back = "f2".repeat(32);
+			await saveUtxo(kept);
+			await saveUtxo(back);
 			mockNetwork({
-				events: [{ seq: 10, spentInTxid: "d4".repeat(32), txid, type: "reorged", vout: 0 }],
-				route: txStatus(txid, json({ block_height: 255, confirmed: true })),
+				chainView: { mempool: [back] },
+				events: [
+					{ seq: 1, txid: kept, type: "reorged", vout: 0 },
+					{ seq: 2, txid: back, type: "reorged", vout: 0 },
+				],
 			});
 
 			await sync();
 
-			expect(await tracked(txid)).toMatchObject({
-				blockTime: 1234567,
-				confirmed: true,
-				spent: false,
+			expect(await tracked(kept)).toMatchObject({ confirmed: true });
+			expect(await tracked(back)).toMatchObject({ confirmed: false });
+		});
+
+		it("makes a spent UTXO unspent when its spend is in neither its block nor the mempool", async () => {
+			const txid = "c3".repeat(32);
+			await saveUtxo(txid, {
+				blockHeight: 251,
+				spent: true,
+				spentBlockHeight: 260,
+				spentInTxid: "d4".repeat(32),
 			});
+			mockNetwork({
+				chainView: {
+					blocks: {
+						251: { hash: B251, time: 1, txids: [txid] },
+						260: { hash: B260, time: 2, txids: [] },
+					},
+					mempool: [],
+				},
+				events: [{ seq: 10, spentInTxid: "d4".repeat(32), txid, type: "reorged", vout: 0 }],
+			});
+
+			await sync();
+
+			expect(await tracked(txid)).toMatchObject({ confirmed: true, spent: false });
 			expect(await cursor()).toBe(10);
 		});
 
 		it("keeps the spend of a UTXO whose funding tx is reorged out while the spend is in the mempool", async () => {
 			const txid = "c5".repeat(32);
-			await saveUtxo(txid, { spent: true, spentInTxid: "d6".repeat(32) });
+			await saveUtxo(txid, { blockHeight: 251, spent: true, spentInTxid: "d6".repeat(32) });
 			mockNetwork({
+				chainView: {
+					blocks: { 251: { hash: B251, time: 1, txids: [] } },
+					mempool: ["d6".repeat(32)],
+				},
 				events: [{ seq: 11, txid, type: "reorged", vout: 0 }],
-				route: outspend(json({ spent: true, txid: "d6".repeat(32) })),
 			});
 
 			await sync();
@@ -835,13 +870,14 @@ describe("scan node client and event sync", () => {
 			expect(await cursor()).toBe(11);
 		});
 
-		it("keeps the cursor when the explorer gives no outspend answer for a reorged event", async () => {
+		it("keeps the cursor when the explorer gives no answer for a reorged event", async () => {
 			const txid = "b4".repeat(32);
-			await saveUtxo(txid);
+			await saveUtxo(txid, { blockHeight: 251 });
 			await setCursor(7);
 			mockNetwork({
 				events: [{ seq: 8, txid, type: "reorged", vout: 0 }],
-				route: outspend(new Response("rate limited", { status: 429 })),
+				route: ({ url }) =>
+					url.pathname.includes("/block-height/") ? new Response("busy", { status: 503 }) : null,
 			});
 
 			await sync();
@@ -850,42 +886,58 @@ describe("scan node client and event sync", () => {
 			expect((await tracked(txid))?.confirmed).toBe(true);
 		});
 
-		it("keeps the cursor when the explorer gives no status for a reorged event", async () => {
-			const txid = "b2".repeat(32);
-			await setCursor(7);
-			mockNetwork({
-				events: [{ seq: 8, txid, type: "reorged", vout: 0 }],
-				route: txStatus(txid, new Response("busy", { status: 503 })),
+		it("moves past a reorged event for an output the wallet does not track", async () => {
+			const calls = mockNetwork({
+				events: [{ seq: 8, txid: "b2".repeat(32), type: "reorged", vout: 0 }],
 			});
 
 			await sync();
 
-			expect(await cursor()).toBe(7);
+			expect(await cursor()).toBe(8);
+			expect(calls.filter((c) => c.url.hostname !== "localhost")).toEqual([]);
 		});
 
-		it("forgets a mempool payment the explorer does not know either", async () => {
+		it("forgets a mempool payment the explorer's mempool does not list either", async () => {
 			const txid = "e1".repeat(32);
 			await saveUtxo(txid, { blockTime: null, confirmed: false });
-			mockNetwork({ events: [{ seq: 12, txid, type: "dropped", vout: 0 }] });
+			const calls = mockNetwork({
+				chainView: { mempool: ["e9".repeat(32)] },
+				events: [{ seq: 12, txid, type: "dropped", vout: 0 }],
+			});
 
 			await sync();
 
 			expect(await tracked(txid)).toBeUndefined();
 			expect(await cursor()).toBe(12);
+			expect(namingTx(calls)).toEqual([]);
 		});
 
-		it("ignores a dropped event while the explorer still has the transaction", async () => {
+		it("ignores a dropped event while the explorer's mempool still lists the transaction", async () => {
 			const txid = "e2".repeat(32);
 			await saveUtxo(txid, { blockTime: null, confirmed: false });
 			mockNetwork({
+				chainView: { mempool: [txid] },
 				events: [{ seq: 13, txid, type: "dropped", vout: 0 }],
-				published: { [txid]: { hex: "00" } },
 			});
 
 			await sync();
 
 			expect(await tracked(txid)).toBeDefined();
 			expect(await cursor()).toBe(13);
+		});
+
+		it("ignores a dropped event for a payment recorded as mined", async () => {
+			const txid = "e4".repeat(32);
+			await saveUtxo(txid);
+			mockNetwork({
+				chainView: { mempool: [] },
+				events: [{ seq: 14, txid, type: "dropped", vout: 0 }],
+			});
+
+			await sync();
+
+			expect(await tracked(txid)).toBeDefined();
+			expect(await cursor()).toBe(14);
 		});
 
 		it("keeps the cursor and the UTXO when the explorer gives no answer for a dropped event", async () => {
@@ -895,7 +947,7 @@ describe("scan node client and event sync", () => {
 			mockNetwork({
 				events: [{ seq: 12, txid, type: "dropped", vout: 0 }],
 				route: ({ url }) =>
-					url.pathname.endsWith(`/tx/${txid}/hex`) ? new Response("busy", { status: 503 }) : null,
+					url.pathname.endsWith("/mempool/txids") ? new Response("busy", { status: 503 }) : null,
 			});
 
 			await sync();

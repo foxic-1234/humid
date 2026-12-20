@@ -106,6 +106,25 @@ function mempoolTxids(api: string): Promise<Set<string> | null> {
 	return txids;
 }
 
+/** Whether the explorer's block at `height` lists `txid`; null without an answer. */
+export async function inBlockAt(
+	api: string,
+	txid: string,
+	height: number,
+): Promise<boolean | null> {
+	const hash = await hashAt(api, height);
+	if (hash === null) return null;
+	if (hash === "absent") return false;
+	const block = await blockContents(api, hash);
+	return block ? block.txids.has(txid.toLowerCase()) : null;
+}
+
+/** Whether the explorer's mempool lists `txid`; null without an answer. */
+export async function inMempool(api: string, txid: string): Promise<boolean | null> {
+	const txids = await mempoolTxids(api);
+	return txids ? txids.has(txid.toLowerCase()) : null;
+}
+
 /**
  * Where `txid` is: in the block the node names (`claim`) if that block is on the explorer's chain
  * and lists it, or in the explorer's mempool when the node names no block.
