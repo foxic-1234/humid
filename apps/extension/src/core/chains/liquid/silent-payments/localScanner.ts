@@ -2415,6 +2415,7 @@ export async function rescanFromExplorer(options: {
 	await applyRescanReset(chain.id, silentPaymentAddress, normalizedHeight);
 	lastMempoolScanAt.delete(scanKey);
 	seenMempoolTxids.delete(scanKey);
+	scannedMempoolEtags.delete(scanKey);
 	setSilentPaymentLocalScanProgress(chain.id, silentPaymentAddress, null);
 	await startScanTiming(chain.id, silentPaymentAddress, source.mode, normalizedHeight);
 }

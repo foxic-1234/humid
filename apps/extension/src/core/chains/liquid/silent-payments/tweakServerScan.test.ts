@@ -294,16 +294,21 @@ describe("Scanning a long history with a tweak server", () => {
 		await rescanFromExplorer({ birthdayHeight: 1995, chain, silentPaymentAddress: address });
 		await runToEnd();
 
+		// Past the mempool throttle.
 		setSystemTime(new Date(Date.now() + 11_000));
 		try {
 			await syncFromExplorer({ chain, recipientKeys: keys, silentPaymentAddress: address });
+			expect(sentTags).toEqual([null, '"list-1"']);
+			const tracked = await getTrackedSilentPaymentUtxos();
+			expect(tracked.some((u) => u.txid === unconfirmed.validTx.txid)).toBe(true);
+
+			// A rescan forgets what it found, so it downloads the list again.
+			await rescanFromExplorer({ birthdayHeight: 1995, chain, silentPaymentAddress: address });
+			await syncFromExplorer({ chain, recipientKeys: keys, silentPaymentAddress: address });
+			expect(sentTags).toEqual([null, '"list-1"', null]);
 		} finally {
 			setSystemTime();
 		}
-
-		expect(sentTags).toEqual([null, '"list-1"']);
-		const tracked = await getTrackedSilentPaymentUtxos();
-		expect(tracked.some((u) => u.txid === unconfirmed.validTx.txid)).toBe(true);
 	});
 
 	it("reads the mempool from the explorer when the server has none", async () => {
