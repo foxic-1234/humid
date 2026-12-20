@@ -48,28 +48,29 @@ Only ciphertext reaches the database: `scan_priv_enc` and a wrapped per-account 
 
 ## 2. Environment Variables
 
-| Variable                              | Default                 | Description                                                                |
-| ------------------------------------- | ----------------------- | -------------------------------------------------------------------------- |
-| `NETWORK`                             | `liquid-testnet`        | `liquid-mainnet`, `liquid-testnet` or `liquid-regtest`                     |
-| `PORT`                                | `3000`                  | HTTP port                                                                  |
-| `HOST`                                | `0.0.0.0`               | Bind address                                                               |
-| `ELEMENTSD_RPC_URL`                   | `http://127.0.0.1:7041` | Elements JSON-RPC endpoint                                                 |
-| `ELEMENTSD_RPC_USER`                  | `user`                  | Elements RPC user                                                          |
-| `ELEMENTSD_RPC_PASS`                  | `pass`                  | Elements RPC password                                                      |
-| `DB_PATH`                             | `scan-node.db`          | SQLite database file                                                       |
-| `KMS_LOCAL_MASTER_KEY`                | _(required)_            | 32-byte hex master key; the node refuses to start without it               |
-| `START_HEIGHT`                        | network floor           | First block the ingestor indexes; also the lowest accepted birthday        |
-| `AUTH_TIMESTAMP_TOLERANCE_SEC`        | `300`                   | Allowed clock skew for signed requests                                     |
-| `AUTH_NONCE_TTL_SEC`                  | `600`                   | Replay-protection window for nonces                                        |
-| `RATE_LIMIT_READ_PER_MIN`             | `120`                   | Reads per minute per IP                                                    |
-| `RATE_LIMIT_READ_PER_ACCOUNT_MIN`     | `60`                    | Reads per minute per account                                               |
-| `RATE_LIMIT_WRITE_PER_MIN`            | `10`                    | Writes per minute per IP                                                   |
-| `RATE_LIMIT_REGISTRATIONS_PER_IP_24H` | `10`                    | New accounts per IP per 24 hours                                           |
-| `RETENTION_MONTHS`                    | `6`                     | Accounts unread for longer than this are deleted                           |
-| `BACKFILL_BATCH_SIZE`                 | `100`                   | Blocks per backfill batch                                                  |
-| `BACKFILL_POLL_INTERVAL_MS`           | `3000`                  | Backfill polling interval                                                  |
-| `TRUSTED_PROXY_HOPS`                  | `0`                     | Proxies in front of the node whose `X-Forwarded-For` is trusted (Caddy: 1) |
-| `CORS_ALLOWED_ORIGINS`                | _(none)_                | Comma-separated origins allowed to call the API from a browser page        |
+| Variable                              | Default                 | Description                                                                                                       |
+| ------------------------------------- | ----------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| `NETWORK`                             | `liquid-testnet`        | `liquid-mainnet`, `liquid-testnet` or `liquid-regtest`                                                            |
+| `PORT`                                | `3000`                  | HTTP port                                                                                                         |
+| `HOST`                                | `0.0.0.0`               | Bind address                                                                                                      |
+| `ELEMENTSD_RPC_URL`                   | `http://127.0.0.1:7041` | Elements JSON-RPC endpoint                                                                                        |
+| `ELEMENTSD_RPC_USER`                  | `user`                  | Elements RPC user                                                                                                 |
+| `ELEMENTSD_RPC_PASS`                  | `pass`                  | Elements RPC password                                                                                             |
+| `DB_PATH`                             | `scan-node.db`          | SQLite database file                                                                                              |
+| `KMS_LOCAL_MASTER_KEY`                | _(required)_            | 32-byte hex master key; the node refuses to start without it                                                      |
+| `START_HEIGHT`                        | network floor           | First block the ingestor indexes; also the lowest accepted birthday                                               |
+| `AUTH_TIMESTAMP_TOLERANCE_SEC`        | `300`                   | Allowed clock skew for signed requests                                                                            |
+| `AUTH_NONCE_TTL_SEC`                  | `600`                   | Replay-protection window for nonces                                                                               |
+| `RATE_LIMIT_READ_PER_MIN`             | `120`                   | Reads per minute per IP                                                                                           |
+| `RATE_LIMIT_READ_PER_ACCOUNT_MIN`     | `60`                    | Reads per minute per account                                                                                      |
+| `RATE_LIMIT_WRITE_PER_MIN`            | `10`                    | Writes per minute per IP                                                                                          |
+| `RATE_LIMIT_REGISTRATIONS_PER_IP_24H` | `10`                    | New accounts per IP per 24 hours                                                                                  |
+| `RETENTION_MONTHS`                    | `6`                     | Accounts unread for longer than this are deleted                                                                  |
+| `BACKFILL_BATCH_SIZE`                 | `100`                   | Blocks per backfill batch                                                                                         |
+| `BACKFILL_POLL_INTERVAL_MS`           | `3000`                  | Backfill polling interval                                                                                         |
+| `TRUSTED_PROXY_HOPS`                  | `0`                     | Proxies in front of the node whose `X-Forwarded-For` is trusted (Caddy: 1)                                        |
+| `CORS_ALLOWED_ORIGINS`                | _(none)_                | Comma-separated origins allowed to call the API from a browser page                                               |
+| `SECP256K1_LIB`                       | system `libsecp256k1`   | Path of libsecp256k1 for curve arithmetic; without it JavaScript runs, slower (the log's `Curve arithmetic` line) |
 
 ---
 

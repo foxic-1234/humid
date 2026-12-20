@@ -51,6 +51,7 @@ START_HEIGHT=2900000 bun run tweak-server:start
 | `REQUESTS_PER_MINUTE` | `600`                       | Requests per client IP; `0` for no limit                   |
 | `TRUSTED_PROXY_HOPS` | `0` | Reverse proxies in front; the client IP is then read from `X-Forwarded-For` |
 | `LOG_LEVEL`           | (unset)                     | `debug` also logs mempool transactions skipped for a retry |
+| `SECP256K1_LIB`       | system `libsecp256k1`       | Path of libsecp256k1 for the tweaks; without it JavaScript computes them, slower |
 
 To index from a lower height later, delete the database: the server only extends the range it has upward.
 
