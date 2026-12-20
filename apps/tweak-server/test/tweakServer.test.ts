@@ -339,6 +339,31 @@ describe("MempoolIndex", () => {
 		expect(served(index).truncated).toBe(false);
 	});
 
+	test("cuts the list at its size limits and says so", async () => {
+		const rpc = new MockElementsRpc();
+		const a = paymentTx(13);
+		const b = paymentTx(14);
+		rpc.mined = [parentOf(13), parentOf(14)];
+		rpc.mempool = [a.tx, b.tx];
+
+		const byCount = new MempoolIndex(rpc, { maxTxs: 1 });
+		await byCount.syncStep();
+		expect(served(byCount).txs.map((t) => t.txid)).toEqual([a.tx.txid]);
+		expect(served(byCount).truncated).toBe(true);
+
+		const whole = new MempoolIndex(rpc);
+		await whole.syncStep();
+		const firstBytes = JSON.stringify(served(whole).txs[0]).length;
+		const byBytes = new MempoolIndex(rpc, { maxBytes: firstBytes + 10 });
+		await byBytes.syncStep();
+		expect(served(byBytes).txs.map((t) => t.txid)).toEqual([a.tx.txid]);
+		expect(served(byBytes).truncated).toBe(true);
+
+		rpc.mempool = [b.tx];
+		await byBytes.syncStep();
+		expect(served(byBytes)).toEqual({ txs: [served(whole).txs[1]!], truncated: false });
+	});
+
 	test("a parent still in the mempool gives its prevouts too", async () => {
 		const rpc = new MockElementsRpc();
 		const { tx } = paymentTx(12);

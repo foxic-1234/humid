@@ -23,7 +23,7 @@ The server holds no key and serves the same data to every wallet: the wallet com
   { "txs": [ { "txid": "…", "tweak": "02…" | null, "outs": [[0, "<x-only key>"]],
       "spends": [["<txid>", 0]], "hex": "<serialized transaction>" } ], "truncated": false }
   ```
-  The unconfirmed transactions with a Taproot output or spend, each with its serialization: the wallet unblinds a payment without asking an explorer for that one transaction. `truncated` is true while some are not fetched yet or the mempool is larger than 5000 of them. Read only once the index is at the tip; 503 before that.
+  The unconfirmed transactions with a Taproot output or spend, each with its serialization: the wallet unblinds a payment without asking an explorer for that one transaction. `truncated` is true while some are not fetched yet or the list would pass 5000 transactions or 8 MiB. Read only once the index is at the tip; 503 before that.
 
 ## Running
 

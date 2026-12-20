@@ -23,6 +23,8 @@ export type MempoolIndexOptions = {
 	policyAsset?: string;
 	/** Most transactions served; a larger mempool is cut, and the answer says so. */
 	maxTxs?: number;
+	/** Most bytes of transactions served (confidential ones weigh kilobytes each); cut the same way. */
+	maxBytes?: number;
 	/** Most new transactions fetched per step, so one step never runs for long. */
 	maxFetchPerStep?: number;
 };
@@ -41,9 +43,11 @@ function hexOf(tx: ElementsRpcTx): string {
  * forgotten when they leave the mempool.
  */
 export class MempoolIndex {
-	/** Txid → what is served, or null for a transaction of no use to a wallet. */
-	private entries = new Map<string, MempoolTx | null>();
+	/** Txid → its JSON as served, or null for a transaction of no use to a wallet. */
+	private entries = new Map<string, string | null>();
 	private body = '{"txs":[],"truncated":false}';
+	/** Whether some listed transaction was not fetched at the last rebuild. */
+	private incomplete = false;
 	/** Whether a step has run since the last failure: before that the answer would be stale. */
 	ready = false;
 
@@ -66,8 +70,12 @@ export class MempoolIndex {
 			this.ready = false;
 			throw err;
 		}
+		let changed = !this.ready;
 		for (const txid of this.entries.keys()) {
-			if (!mempool.has(txid)) this.entries.delete(txid);
+			if (!mempool.has(txid)) {
+				this.entries.delete(txid);
+				changed = true;
+			}
 		}
 
 		const maxFetch = this.options.maxFetchPerStep ?? 500;
@@ -78,29 +86,39 @@ export class MempoolIndex {
 			if (fetched >= maxFetch) break;
 			fetched++;
 			try {
-				this.entries.set(txid, await this.index(txid, parents));
+				const entry = await this.index(txid, parents);
+				this.entries.set(txid, entry ? JSON.stringify(entry) : null);
+				changed = true;
 			} catch (err) {
 				// Mined or evicted since the listing, or a parent unavailable: the next step retries.
 				logger.debug(`Mempool: skipped ${txid}: ${String(err)}`);
 			}
 		}
 
-		const served: MempoolTx[] = [];
-		const max = this.options.maxTxs ?? 5000;
-		let truncated = false;
+		// Not every transaction fetched yet: a wallet must not take the list for the whole mempool.
+		const incomplete = [...mempool].some((txid) => !this.entries.has(txid));
+		if (changed || incomplete !== this.incomplete) this.rebuild(incomplete);
+		this.ready = true;
+		return fetched;
+	}
+
+	private rebuild(incomplete: boolean): void {
+		const served: string[] = [];
+		const maxTxs = this.options.maxTxs ?? 5000;
+		const maxBytes = this.options.maxBytes ?? 8 * 1024 * 1024;
+		let bytes = 0;
+		let truncated = incomplete;
 		for (const entry of this.entries.values()) {
 			if (!entry) continue;
-			if (served.length >= max) {
+			if (served.length >= maxTxs || bytes + entry.length > maxBytes) {
 				truncated = true;
 				break;
 			}
 			served.push(entry);
+			bytes += entry.length + 1;
 		}
-		// Not every transaction fetched yet: a wallet must not take the list for the whole mempool.
-		truncated ||= [...mempool].some((txid) => !this.entries.has(txid));
-		this.body = JSON.stringify({ txs: served, truncated });
-		this.ready = true;
-		return fetched;
+		this.body = `{"txs":[${served.join(",")}],"truncated":${truncated}}`;
+		this.incomplete = incomplete;
 	}
 
 	private async index(
