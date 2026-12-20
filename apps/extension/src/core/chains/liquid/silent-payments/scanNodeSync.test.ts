@@ -167,11 +167,36 @@ type Call = { body?: string; headers: Record<string, string>; method: string; ur
  * cursor) and the explorer (knowing `published`). `route` may answer any request first.
  * Returns the log of requests.
  */
+/** The explorer's chain and mempool, as the block-level requests read them. */
+type ChainView = {
+	blocks?: Record<number, { hash: string; time: number; txids: string[] }>;
+	mempool?: string[];
+};
+
+/** Esplora's answer to the requests that name a block or nothing, or null for any other URL. */
+function explorerChainResponse(u: URL, view: ChainView): Response | null {
+	if (u.pathname.endsWith("/mempool/txids")) return json(view.mempool ?? []);
+	const height = /\/block-height\/(\d+)$/.exec(u.pathname);
+	if (height) {
+		const block = view.blocks?.[Number(height[1])];
+		return block ? new Response(block.hash) : new Response("Block not found", { status: 404 });
+	}
+	const blockPath = /\/block\/([0-9a-f]{64})(\/txids)?$/.exec(u.pathname);
+	if (blockPath) {
+		const block = Object.values(view.blocks ?? {}).find((b) => b.hash === blockPath[1]);
+		if (!block) return new Response("Block not found", { status: 404 });
+		return blockPath[2] ? json(block.txids) : json({ id: block.hash, timestamp: block.time });
+	}
+	return null;
+}
+
 function mockNetwork({
+	chainView = {},
 	events = [],
 	published = {},
 	route,
 }: {
+	chainView?: ChainView;
 	events?: ScanNodeEvent[];
 	published?: Record<string, PublishedTx>;
 	route?: (call: Call) => Response | null;
@@ -190,7 +215,11 @@ function mockNetwork({
 
 		const { url } = call;
 		if (url.hostname !== "localhost") {
-			return explorerTxResponse(url, published) ?? new Response("Not found", { status: 404 });
+			return (
+				explorerChainResponse(url, chainView) ??
+				explorerTxResponse(url, published) ??
+				new Response("Not found", { status: 404 })
+			);
 		}
 		if (url.pathname === "/v1/info") {
 			return json({
@@ -873,6 +902,212 @@ describe("scan node client and event sync", () => {
 
 			expect(await tracked(txid)).toBeDefined();
 			expect(await cursor()).toBe(11);
+		});
+	});
+
+	describe("events that carry their transaction", () => {
+		const BLOCK_251 = "51".repeat(32);
+		/** Requests that name a transaction rather than a block. */
+		const namingTx = (calls: Call[]) =>
+			calls.filter((c) => c.url.hostname !== "localhost" && /\/tx\//.test(c.url.pathname));
+
+		it("credits a mempool payment the explorer's mempool lists, without asking for it", async () => {
+			const { parentTxHex, validTx } = buildPaymentTx(keys, 0x81);
+			const calls = mockNetwork({
+				chainView: { mempool: ["99".repeat(32), validTx.txid] },
+				events: [{ ...found(1, validTx.txid, [parentTxHex]), txHex: validTx.rawHex }],
+			});
+
+			await sync();
+
+			expect(await tracked(validTx.txid)).toMatchObject({
+				amountSats: PAYMENT_SATS.toString(),
+				confirmed: false,
+			});
+			expect(namingTx(calls)).toEqual([]);
+		});
+
+		it("credits a mined payment from its block's txids, with the block's time", async () => {
+			const { parentTxHex, validTx } = buildPaymentTx(keys, 0x82);
+			const calls = mockNetwork({
+				chainView: {
+					blocks: { 251: { hash: BLOCK_251, time: 1_690_000_000, txids: [validTx.txid] } },
+				},
+				events: [
+					{
+						...confirmed(validTx.txid, parentTxHex),
+						blockHash: BLOCK_251,
+						blockTime: 5,
+						txHex: validTx.rawHex,
+					},
+				],
+			});
+
+			await sync();
+
+			expect(await tracked(validTx.txid)).toMatchObject({
+				blockHeight: 251,
+				blockTime: 1_690_000_000,
+				confirmed: true,
+			});
+			expect(namingTx(calls)).toEqual([]);
+			expect(await cursor()).toBe(202);
+		});
+
+		it("discards a transaction that is not the txid the event names", async () => {
+			const { parentTxHex, validTx } = buildPaymentTx(keys, 0x83);
+			const other = buildPaymentTx(keys, 0x84).validTx;
+			mockNetwork({
+				chainView: { mempool: [validTx.txid, other.txid] },
+				events: [{ ...found(1, validTx.txid, [parentTxHex]), txHex: other.rawHex }],
+			});
+
+			await sync();
+
+			expect(await getTrackedSilentPaymentUtxos()).toEqual([]);
+			expect(await cursor()).toBe(1);
+		});
+
+		it("discards a payment the explorer's mempool does not list (one the node built itself)", async () => {
+			const { parentTxHex, validTx } = buildPaymentTx(keys, 0x85);
+			mockNetwork({
+				chainView: { mempool: [] },
+				events: [{ ...found(1, validTx.txid, [parentTxHex]), txHex: validTx.rawHex }],
+			});
+
+			await sync();
+
+			expect(await getTrackedSilentPaymentUtxos()).toEqual([]);
+			expect(await cursor()).toBe(1);
+		});
+
+		it("discards a payment in a block the explorer's chain does not have, once it must have it", async () => {
+			const { parentTxHex, validTx } = buildPaymentTx(keys, 0x86);
+			const event = {
+				...confirmed(validTx.txid, parentTxHex),
+				blockHash: "ee".repeat(32),
+				txHex: validTx.rawHex,
+			};
+			mockNetwork({
+				chainView: { blocks: { 251: { hash: BLOCK_251, time: 1, txids: [validTx.txid] } } },
+				events: [{ ...event, blockTime: Math.floor(Date.now() / 1000) - 3 * 60 * 60 }],
+			});
+			await sync();
+			expect(await getTrackedSilentPaymentUtxos()).toEqual([]);
+			expect(await cursor()).toBe(202);
+
+			// A block mined moments ago may just be missing from the explorer: asked again later.
+			await setCursor(0);
+			resetScanNodeSyncForTesting();
+			mockNetwork({
+				chainView: { blocks: {} },
+				events: [{ ...event, blockTime: Math.floor(Date.now() / 1000) }],
+			});
+			expect(await sync()).toBe("waiting");
+			expect(await cursor()).toBe(0);
+		});
+
+		it("marks a UTXO spent from the spending transaction and its block, without naming either", async () => {
+			const txid = "a1".repeat(32);
+			await saveUtxo(txid);
+			const spend = encodeRawElementsTransaction({
+				vin: [{ txid, vout: 0, witness: ["55".repeat(64)] }],
+				vout: [
+					{ scriptPubKeyHex: "0014" + "66".repeat(20), valueSats: 800n },
+					{ scriptPubKeyHex: "", valueSats: 37n },
+				],
+			});
+			const calls = mockNetwork({
+				chainView: {
+					blocks: { 260: { hash: "60".repeat(32), time: 1_700_000_000, txids: [spend.txid] } },
+				},
+				events: [
+					{
+						blockHash: "60".repeat(32),
+						blockHeight: 260,
+						seq: 5,
+						spentInTxHex: spend.rawHex,
+						spentInTxid: spend.txid,
+						txid,
+						type: "spent",
+						vout: 0,
+					},
+				],
+			});
+
+			await sync();
+
+			expect(await tracked(txid)).toMatchObject({
+				spent: true,
+				spentBlockHeight: 260,
+				spentBlockTime: 1_700_000_000,
+				spentInTxid: spend.txid,
+			});
+			expect(namingTx(calls)).toEqual([]);
+		});
+
+		it("shows an unconfirmed spend at once, and lets it expire if no block confirms it", async () => {
+			const txid = "a2".repeat(32);
+			await saveUtxo(txid);
+			const spend = encodeRawElementsTransaction({
+				vin: [{ txid, vout: 0, witness: ["55".repeat(64)] }],
+				vout: [{ scriptPubKeyHex: "0014" + "66".repeat(20), valueSats: 800n }],
+			});
+			mockNetwork({
+				chainView: { mempool: [spend.txid] },
+				events: [
+					{
+						seq: 6,
+						spentInTxHex: spend.rawHex,
+						spentInTxid: spend.txid,
+						txid,
+						type: "spent",
+						vout: 0,
+					},
+				],
+			});
+
+			await sync();
+			expect(await tracked(txid)).toMatchObject({ spent: true, spentInTxid: spend.txid });
+			expect((await tracked(txid))?.spentBlockTime ?? null).toBeNull();
+
+			// Two hours later the spend is still unmined: the output counts as unspent again.
+			const realNow = Date.now;
+			Date.now = () => realNow() + 2 * 60 * 60 * 1000 + 1000;
+			try {
+				mockNetwork({ chainView: { mempool: [] } });
+				await sync();
+			} finally {
+				Date.now = realNow;
+			}
+			expect(await tracked(txid)).toMatchObject({ spent: false });
+		});
+
+		it("discards a spent event whose transaction does not spend the output", async () => {
+			const txid = "a3".repeat(32);
+			await saveUtxo(txid);
+			const unrelated = encodeRawElementsTransaction({
+				vin: [{ txid: "a4".repeat(32), vout: 0, witness: ["55".repeat(64)] }],
+				vout: [{ scriptPubKeyHex: "0014" + "66".repeat(20), valueSats: 800n }],
+			});
+			mockNetwork({
+				chainView: { mempool: [unrelated.txid] },
+				events: [
+					{
+						seq: 7,
+						spentInTxHex: unrelated.rawHex,
+						spentInTxid: unrelated.txid,
+						txid,
+						type: "spent",
+						vout: 0,
+					},
+				],
+			});
+
+			await sync();
+
+			expect(await tracked(txid)).toMatchObject({ spent: false });
+			expect(await cursor()).toBe(7);
 		});
 	});
 

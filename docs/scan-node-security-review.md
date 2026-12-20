@@ -54,7 +54,7 @@ flowchart TD
 4. **Byzantine / Compromised Node injecting Fake Payments**:
    - Assumed capable of sending forged event payloads claiming payments to the user.
    - The node holds $b_{scan}$, so it can build a transaction whose output passes the $P_k$ check without any input keys, and blind any amount to $BK_k$.
-   - _Mitigation_: ADR-D3 Zero-Trust Client Verification. The client takes the transaction from the explorer by `txid` (proving it exists), checks its txid, re-verifies $P_k$ using local $b_{scan}$, and takes confirmation from the explorer. Forged events are rejected and discarded.
+   - _Mitigation_: ADR-D3 Zero-Trust Client Verification. The node sends the transaction; the client checks its txid, checks that the explorer lists it in the named block (`/block/{hash}/txids`) or in its mempool (`/mempool/txids`), re-verifies $P_k$ using local $b_{scan}$, and takes confirmation from the explorer. Forged events are rejected and discarded. The explorer is asked about blocks and the mempool, never about the transaction.
 
 ---
 

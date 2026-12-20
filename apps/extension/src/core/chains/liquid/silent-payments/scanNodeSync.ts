@@ -1,6 +1,7 @@
-import { zeroizeBuffer } from "@humid/sp-core";
+import { parseRawElementsTransaction, type SpTransaction, zeroizeBuffer } from "@humid/sp-core";
 
 import type { LiquidChainRecord } from "../chains/LiquidChainRecord";
+import { locateTx, resetChainProofForTesting } from "./chainProof";
 import {
 	buildExplorerApis,
 	fetchOutspend,
@@ -10,7 +11,12 @@ import {
 	pickExplorerApi,
 } from "./explorer";
 import { adoptSilentPaymentLabels } from "./labels";
-import { defaultBirthdayHeight, fetchSpendDetails, type RestoredWallet } from "./localScanner";
+import {
+	defaultBirthdayHeight,
+	explicitFeeSats,
+	fetchSpendDetails,
+	type RestoredWallet,
+} from "./localScanner";
 import {
 	deleteScanNodeAccount,
 	fetchScanNodeEvents,
@@ -28,6 +34,7 @@ import { resolveScanSource, scanSourceKey } from "./scanSource";
 import { finishScanTiming, startScanTiming } from "./scanTimings";
 import {
 	clearSilentPaymentSpendCheck,
+	expireUnconfirmedSilentPaymentSpend,
 	forgetSilentPaymentUtxo,
 	getSilentPaymentBirthday,
 	getSilentPaymentLabels,
@@ -42,7 +49,11 @@ import {
 	setSilentPaymentLocalScanProgress,
 } from "./store";
 import type { SilentPaymentRecipientKeys } from "./types";
-import { isTransientVerificationError, verifyAndUnblindEvent } from "./verifyNodeEvent";
+import {
+	EXPLORER_LAG_SECONDS,
+	isTransientVerificationError,
+	verifyAndUnblindEvent,
+} from "./verifyNodeEvent";
 
 type SyncOptions = {
 	chain: LiquidChainRecord;
@@ -84,6 +95,7 @@ export function resetScanNodeSyncForTesting(): void {
 	followedChains.clear();
 	generations.clear();
 	deletedAt.clear();
+	resetChainProofForTesting();
 }
 
 const saveNodeCursor = (
@@ -193,6 +205,10 @@ async function applyEvent(event: ScanNodeEvent, options: SyncOptions): Promise<b
 			return true;
 		}
 		case "spent": {
+			if (event.spentInTxHex && event.spentInTxid) {
+				return applySentSpend(event, options, explorerApi, discard);
+			}
+			// An older node, without the spending transaction: ask the explorer about the output.
 			const outspend = await fetchOutspend(explorerApi, event.txid, event.vout);
 			if (!outspend) return false;
 			if (!outspend.spent) {
@@ -225,6 +241,71 @@ async function applyEvent(event: ScanNodeEvent, options: SyncOptions): Promise<b
 		}
 		default:
 			return true;
+	}
+}
+
+/**
+ * A `spent` event with its spending transaction: the transaction must be `spentInTxid` and spend
+ * the output, and the explorer must list it in the block the event names, or in its mempool for an
+ * event without a block. No request names the output or the spend. An unconfirmed spend expires
+ * as a wallet scan's does, unless a later event confirms it.
+ */
+async function applySentSpend(
+	event: ScanNodeEvent,
+	{ chain }: SyncOptions,
+	explorerApi: string,
+	discard: (why: string) => void,
+): Promise<boolean> {
+	let tx: SpTransaction;
+	try {
+		tx = parseRawElementsTransaction(event.spentInTxHex!.toLowerCase());
+	} catch {
+		discard("the spending transaction is unparsable");
+		return true;
+	}
+	const spender = event.spentInTxid!.toLowerCase();
+	if (tx.txid !== spender) {
+		discard("the transaction sent is not the spend it names");
+		return true;
+	}
+	const outpoint = event.txid.toLowerCase();
+	if (!tx.vin.some((v) => v.txid.toLowerCase() === outpoint && v.vout === event.vout)) {
+		discard("the transaction sent does not spend the output");
+		return true;
+	}
+	const claim =
+		event.blockHeight != null && event.blockHash
+			? { blockHeight: event.blockHeight, blockHash: event.blockHash }
+			: null;
+	const location = await locateTx(explorerApi, spender, claim);
+	if (location === null) return false;
+	if (location === "absent") {
+		// The node may see a block before the explorer does.
+		if (claim && Date.now() / 1000 - (event.blockTime ?? 0) < EXPLORER_LAG_SECONDS) return false;
+		discard("the explorer does not have the spend where the node says");
+		return true;
+	}
+	await markSilentPaymentUtxoSpent(event.txid, event.vout, spender, {
+		...(location.confirmed
+			? { blockHeight: location.blockHeight, blockTime: location.blockTime, confirmed: true }
+			: { confirmed: false }),
+		feeSats: explicitFeeSats(tx, chain.settings.policyAsset),
+	});
+	return true;
+}
+
+/** How long an unconfirmed spend hides an output before it counts as unspent again. */
+const UNCONFIRMED_SPEND_EXPIRY_MS = 2 * 60 * 60 * 1000;
+
+/** Make outputs whose unconfirmed spend was never mined unspent again, as a wallet scan does. */
+async function expireStaleSpends({ chain, silentPaymentAddress }: SyncOptions): Promise<void> {
+	const owner = silentPaymentAddress.toLowerCase();
+	const before = Date.now() - UNCONFIRMED_SPEND_EXPIRY_MS;
+	for (const u of await getTrackedSilentPaymentUtxos()) {
+		if (u.chainId !== chain.id || u.recipientAddress.toLowerCase() !== owner) continue;
+		if (u.spent && u.spentBlockTime == null && u.spentSeenAt !== undefined) {
+			await expireUnconfirmedSilentPaymentSpend(u.txid, u.outputIndex, before);
+		}
 	}
 }
 
@@ -309,6 +390,7 @@ export async function syncFromScanNode(
 	// The status came before the events: if the search had ended then, every event of it is applied.
 	if (status.state !== "live") return "searching";
 	if (!(await settleHeldOutputs(options))) return "waiting";
+	await expireStaleSpends(options);
 	await finishScanTiming(chain.id, silentPaymentAddress, "scan-node", status.tipHeight);
 	return "synced";
 }

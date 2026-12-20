@@ -253,7 +253,7 @@ describe("Scanning a long history with a tweak server", () => {
 
 		await runToEnd();
 
-		const tracked = await getTrackedSilentPaymentUtxos(chain.id, address);
+		const tracked = await getTrackedSilentPaymentUtxos();
 		const payment = tracked.find((u) => u.txid === unconfirmed.validTx.txid);
 		expect(payment).toMatchObject({ confirmed: false, amountSats: PAYMENT_SATS.toString() });
 		expect(server.requests).toContain("/v1/mempool");

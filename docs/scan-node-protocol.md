@@ -49,8 +49,8 @@ flowchart LR
 #### ADR-D3: Zero-trust client verification
 
 - **Decision**: The wallet re-verifies every event before it changes its state:
-  - `found` / `confirmed`: the event is only a hint `txid:vout`. The wallet takes the transaction from the network's Esplora explorer (`/tx/{txid}/hex`, which proves it exists on chain or in the mempool) and checks that its computed txid is `txid`. It takes prevouts from `prevTxHexes` (each accepted only if its computed txid equals the input's txid), fetches any missing prevouts from the explorer, recomputes the tweak and checks that $P_k$ at `vout` belongs to it. Confirmation and block time come from the explorer's `/tx/{txid}/status`, not from the event. A transaction unknown to the explorer, or one that fails the check, is discarded and logged as a node violation; a real mempool payment the explorer has not seen yet is delivered again as `confirmed` once mined.
-  - `spent`: confirmed via the explorer's `/tx/{txid}/outspend/{vout}`.
+  - `found` / `confirmed`: the event is only a hint `txid:vout`. The transaction comes with the event (`txHex`); its computed txid must be `txid`. The explorer must list it, asked without naming it: for an event with a block, `/block-height/{height}` must give the event's `blockHash` and `/block/{hash}/txids` must hold the txid; for one without, `/mempool/txids` must. Confirmation, height and block time come from those answers, not from the event. The wallet takes prevouts from `prevTxHexes` (each accepted only if its computed txid equals the input's txid), fetches any missing prevouts from the explorer, recomputes the tweak and checks that $P_k$ at `vout` belongs to it. A transaction the explorer does not list where the event says, or one that fails the check, is discarded and logged as a node violation (a block the explorer may not have yet is asked about again for an hour); a real mempool payment the explorer has not seen yet is delivered again as `confirmed` once mined. An event without `txHex` (an older node) is checked by txid instead: `/tx/{txid}/hex` and `/tx/{txid}/status`.
+  - `spent`: the spending transaction comes with the event (`spentInTxHex`); its computed txid must be `spentInTxid`, it must spend `txid:vout`, and the explorer must list it as above. The fee comes from its explicit fee output. Without `spentInTxHex`, the explorer's `/tx/{txid}/outspend/{vout}` decides.
   - `reorged`: checked via the explorer's `/tx/{txid}/status` and `/tx/{txid}/outspend/{vout}`. The event does not say whether the funding or the spending block left the chain, so the wallet rolls back what the explorer shows: an unconfirmed funding tx reverts the output's confirmation, an output nothing spends becomes unspent. If neither applies, the event is discarded as a violation.
   - `dropped`: checked via the explorer's `/tx/{txid}/hex`. A 404 makes the wallet forget the output; if the explorer still has the transaction, the event is discarded as a violation.
   - No usable explorer answer (network error, non-2xx, malformed body) is a transient failure: sync stops without advancing the cursor and retries later.
@@ -240,7 +240,8 @@ Registering an existing account again only ever lowers its birthday (and re-open
 			"blockHash": "1a2b3c4d…",
 			"blockTime": 1791201000,
 			"spentInTxid": null,
-			"prevTxHexes": ["02000000000101…"]
+			"prevTxHexes": ["02000000000101…"],
+			"txHex": "02000000000101…"
 		}
 	],
 	"nextSeq": 1042,
@@ -249,7 +250,7 @@ Registering an existing account again only ever lowers its birthday (and re-open
 ```
 
 - `nextSeq` is the `seq` of the last returned event (or `since` if none). `hasMore` is `true` when the page is full.
-- `prevTxHexes` (parent transactions of the inputs, from elementsd) come with `found` and `confirmed` events and save the wallet explorer lookups of the prevouts. The node does not send or store the transaction itself: the wallet takes it from the explorer (ADR-D3).
+- `txHex` (the transaction, from elementsd) and `prevTxHexes` (its parents) come with `found` and `confirmed` events; `spentInTxHex` (the spending transaction) comes with `spent`. The wallet then never asks the explorer for a transaction by txid (ADR-D3). The node stores none of them: it reads them from elementsd (`txindex`) when it serves the event, and leaves out one it cannot read.
 
 #### Event Types
 
@@ -259,7 +260,7 @@ Registering an existing account again only ever lowers its birthday (and re-open
 - `reorged`: the block containing the output, or its spend, was reorganized out (`spentInTxid` set to the reorganized-out spend when known).
 - `dropped`: an output reported from the mempool left it without being mined (evicted, expired or replaced). The node deletes it; it is reported again as `found` if the transaction is re-broadcast.
 
-The node also matches mempool transactions: such a payment arrives as `found` with no block height, then as `confirmed` once mined. Spends are reported from blocks only.
+The node also matches mempool transactions: such a payment arrives as `found` with no block height, then as `confirmed` once mined. A mempool transaction that spends an output arrives as `spent` with no block height, and again with its block once mined; one never mined is not reported (the wallet lets the unconfirmed spend expire after two hours).
 
 The wallet advances its cursor past an event once it has processed it. A permanently invalid event is discarded and the cursor moves on; a temporary failure (e.g. the explorer is unreachable) stops processing without moving the cursor, so the event is retried on the next sync.
 

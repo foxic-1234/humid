@@ -14,6 +14,7 @@ import { numberToBytesBE } from "@noble/curves/utils.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
 
 import type { LiquidChainRecord } from "../chains/LiquidChainRecord";
+import { locateTx, type TxLocation } from "./chainProof";
 import { fetchTxHex, fetchTxStatus, resolveMissingPrevouts } from "./explorer";
 import { SP_CHANGE_LABEL_INDICES } from "./labelLimits";
 import type { ScanNodeEvent } from "./scanNodeClient";
@@ -22,7 +23,7 @@ import type { SilentPaymentRecipientKeys } from "./types";
 import { type UnblindedOutput, unblindConfidentialOutput } from "./unblind";
 
 /** How far behind the node's blocks the explorer may be before a transaction counts as unknown. */
-const EXPLORER_LAG_SECONDS = 60 * 60;
+export const EXPLORER_LAG_SECONDS = 60 * 60;
 
 /**
  * Error indicating that local verification could not be completed due to a temporary condition
@@ -62,12 +63,116 @@ export function isTransientVerificationError(err: unknown): boolean {
 }
 
 /**
+ * The event's own transaction, checked to be `txid` and located on the explorer without naming
+ * it; null (logged) when it is not there.
+ */
+async function fromEventTx(
+	event: ScanNodeEvent,
+	explorerApi: string,
+): Promise<{ rawTxHex: string; location: TxLocation } | null> {
+	const rawTxHex = event.txHex!.toLowerCase();
+	let txid: string | undefined;
+	try {
+		txid = parseRawElementsTransaction(rawTxHex).txid;
+	} catch {
+		txid = undefined;
+	}
+	if (txid !== event.txid.toLowerCase()) {
+		console.warn(`[sp-verify] Event ${event.seq} sent a transaction that is not ${event.txid}`);
+		return null;
+	}
+	const claim =
+		event.blockHeight != null && event.blockHash
+			? { blockHeight: event.blockHeight, blockHash: event.blockHash }
+			: null;
+	const location = await locateTx(explorerApi, txid, claim);
+	if (location === null) {
+		throw new TransientVerificationError(
+			`[sp-verify] Explorer gave no answer for event ${event.seq}`,
+		);
+	}
+	if (location === "absent") {
+		// The node may see a new block before the explorer does: ask again until it must have it.
+		if (claim && Date.now() / 1000 - (event.blockTime ?? 0) < EXPLORER_LAG_SECONDS) {
+			throw new TransientVerificationError(
+				`[sp-verify] Explorer does not have the block of transaction ${event.txid} yet`,
+			);
+		}
+		// Forged, mined since (a `confirmed` event follows), or not in the explorer's mempool yet.
+		console.warn(
+			`[sp-verify] Transaction ${event.txid} of event ${event.seq} is not where the explorer looked`,
+		);
+		return null;
+	}
+	return { rawTxHex, location };
+}
+
+/** The transaction and its status from the explorer by txid, for an event without the transaction. */
+async function fromExplorerTx(
+	event: ScanNodeEvent,
+	explorerApi: string,
+): Promise<{ rawTxHex: string; location: TxLocation } | null> {
+	const fetched = await fetchTxHex(explorerApi, event.txid);
+	if (!fetched) {
+		throw new TransientVerificationError(
+			`[sp-verify] Explorer gave no answer for transaction ${event.txid}`,
+		);
+	}
+	if ("notFound" in fetched) {
+		// The node may see a new block before the explorer does: ask again until it must have it.
+		if (
+			event.blockHeight != null &&
+			Date.now() / 1000 - (event.blockTime ?? 0) < EXPLORER_LAG_SECONDS
+		) {
+			throw new TransientVerificationError(
+				`[sp-verify] Explorer does not have the block of transaction ${event.txid} yet`,
+			);
+		}
+		// Forged, or not yet in the explorer's mempool. A real payment is delivered again as a
+		// `confirmed` event once mined, so dropping this one loses nothing.
+		console.warn(
+			`[sp-verify] Transaction ${event.txid} of event ${event.seq} is unknown to the explorer`,
+		);
+		return null;
+	}
+	const rawTxHex = fetched.hex;
+	const txid = parseRawElementsTransaction(rawTxHex).txid;
+	if (txid !== event.txid.toLowerCase()) {
+		console.warn(
+			`[sp-verify] Explorer returned transaction ${txid} for txid ${event.txid} of event ${event.seq}`,
+		);
+		return null;
+	}
+	const status = await fetchTxStatus(explorerApi, txid);
+	if (!status) {
+		throw new TransientVerificationError(
+			`[sp-verify] Explorer gave no status for transaction ${txid}`,
+		);
+	}
+	if (!status.confirmed || status.block_height === undefined) {
+		return { rawTxHex, location: { confirmed: false } };
+	}
+	return {
+		rawTxHex,
+		location: {
+			blockHash: "",
+			blockHeight: status.block_height,
+			blockTime: status.block_time ?? null,
+			confirmed: true,
+		},
+	};
+}
+
+/**
  * Check an event of the scan node before anything of it is stored.
  *
  * The node holds b_scan, so it can build a transaction that passes the P_k check without any
- * input keys. The event is therefore only a hint `txid:vout`: the transaction itself comes from
- * the explorer, which proves it exists on chain or in the mempool, and its status decides
- * `confirmed`. The output is then re-verified against b_scan and unblinded locally via LWK.
+ * input keys. The event is therefore only a hint `txid:vout`, checked against the explorer:
+ * - with the transaction sent along (`txHex`), its computed txid must be `txid`, and the explorer
+ *   must list it in the block the event names, or in its mempool for an event without a block.
+ *   Neither request names the transaction (`locateTx`);
+ * - without it (an older node), the transaction and its status come from the explorer by txid.
+ * The output is then re-verified against b_scan and unblinded locally via LWK.
  */
 export async function verifyAndUnblindEvent({
 	chain,
@@ -88,44 +193,12 @@ export async function verifyAndUnblindEvent({
 	}
 
 	try {
-		const fetched = await fetchTxHex(explorerApi, event.txid);
-		if (!fetched) {
-			throw new TransientVerificationError(
-				`[sp-verify] Explorer gave no answer for transaction ${event.txid}`,
-			);
-		}
-		if ("notFound" in fetched) {
-			// The node may see a new block before the explorer does: ask again until it must have it.
-			if (
-				event.blockHeight != null &&
-				Date.now() / 1000 - (event.blockTime ?? 0) < EXPLORER_LAG_SECONDS
-			) {
-				throw new TransientVerificationError(
-					`[sp-verify] Explorer does not have the block of transaction ${event.txid} yet`,
-				);
-			}
-			// Forged, or not yet in the explorer's mempool. A real payment is delivered again as a
-			// `confirmed` event once mined, so dropping this one loses nothing.
-			console.warn(
-				`[sp-verify] Transaction ${event.txid} of event ${event.seq} is unknown to the explorer`,
-			);
-			return null;
-		}
-		const rawTxHex = fetched.hex;
+		const located = event.txHex
+			? await fromEventTx(event, explorerApi)
+			: await fromExplorerTx(event, explorerApi);
+		if (!located) return null;
+		const { rawTxHex, location } = located;
 		const spTx = parseRawElementsTransaction(rawTxHex);
-		if (spTx.txid !== event.txid.toLowerCase()) {
-			console.warn(
-				`[sp-verify] Explorer returned transaction ${spTx.txid} for txid ${event.txid} of event ${event.seq}`,
-			);
-			return null;
-		}
-
-		const txStatus = await fetchTxStatus(explorerApi, spTx.txid);
-		if (!txStatus) {
-			throw new TransientVerificationError(
-				`[sp-verify] Explorer gave no status for transaction ${spTx.txid}`,
-			);
-		}
 
 		// Parents supplied by the node are safe hints: each is keyed by its own computed txid, so a
 		// prevout script is used only when sha256d(prevTxHex) equals the input's txid.
@@ -221,10 +294,10 @@ export async function verifyAndUnblindEvent({
 		}
 
 		// Confirmation comes from the explorer, not from the node's claim.
-		const confirmed = txStatus.confirmed;
+		const { confirmed } = location;
 		const blockTime =
-			confirmed && txStatus.block_time !== undefined && txStatus.block_time > 0
-				? txStatus.block_time
+			location.confirmed && location.blockTime !== null && location.blockTime > 0
+				? location.blockTime
 				: null;
 
 		return {
@@ -233,7 +306,7 @@ export async function verifyAndUnblindEvent({
 			assetBlindingFactorHex: unblinded?.assetBlindingFactorHex,
 			blindingKeyHex,
 			// With its height, a wallet scan that takes over can undo the payment in a reorg.
-			blockHeight: confirmed ? txStatus.block_height : undefined,
+			blockHeight: location.confirmed ? location.blockHeight : undefined,
 			blockTime,
 			chainId: chain.id,
 			confirmed,
@@ -250,7 +323,7 @@ export async function verifyAndUnblindEvent({
 			scriptType: "p2tr",
 			spent: false,
 			tweakHex: bytesToHex(numberToBytesBE(match.tk, 32)),
-			txid: spTx.txid,
+			txid: event.txid.toLowerCase(),
 			unblindFailed: !unblinded,
 			valueBlindingFactorHex: unblinded?.valueBlindingFactorHex,
 		};

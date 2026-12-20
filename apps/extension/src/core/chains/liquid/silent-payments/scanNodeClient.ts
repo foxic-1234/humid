@@ -27,6 +27,10 @@ export interface ScanNodeEvent {
 	blockTime?: number | null;
 	spentInTxid?: string | null;
 	prevTxHexes?: string[] | null;
+	/** The transaction of a `found` or `confirmed` event, so the explorer is not asked for it. */
+	txHex?: string | null;
+	/** The spending transaction of a `spent` event. */
+	spentInTxHex?: string | null;
 }
 
 export interface ScanNodeEventsResponse {

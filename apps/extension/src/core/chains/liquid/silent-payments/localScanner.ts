@@ -496,7 +496,10 @@ async function loadWatchedOutpoints(
  * The transaction's explicit fee output (an empty scriptPubKey). Liquid relays fees in L-BTC only,
  * so without a configured policy asset the first fee output is it.
  */
-function explicitFeeSats(tx: SpTransaction, policyAsset: string | undefined): string | undefined {
+export function explicitFeeSats(
+	tx: SpTransaction,
+	policyAsset: string | undefined,
+): string | undefined {
 	const fee = tx.vout.find(
 		(o) =>
 			o.scriptPubKey === "" &&
