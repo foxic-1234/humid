@@ -260,6 +260,54 @@ describe("Matcher & Spend Tracking", () => {
 		expect(output?.spentInTxid).toBe("sweep_tx_004");
 	});
 
+	it("reports a mempool spend without marking the output spent, then its block again", () => {
+		const db = createDatabase(":memory:");
+		const spendTracker = new SpendTracker(db);
+		const accountId = "a5".repeat(32);
+		db.upsertOutput({
+			accountId,
+			txid: "funding_tx_005",
+			vout: 2,
+			k: 0,
+			labelIndex: null,
+			blockHeight: 100,
+			blockHash: "block_100",
+			spentInTxid: null,
+		});
+		const spendingTx = {
+			txid: "sweep_tx_006",
+			vin: [
+				{ txid: "funding_tx_005", vout: 2 },
+				{ txid: "other_tx", vout: 0 },
+			],
+			vout: [],
+		} as unknown as ElementsRpcTx;
+
+		const unconfirmed = spendTracker.processMempoolSpends(spendingTx);
+		expect(unconfirmed).toHaveLength(1);
+		expect(unconfirmed[0]).toMatchObject({
+			type: "spent",
+			txid: "funding_tx_005",
+			vout: 2,
+			spentInTxid: "sweep_tx_006",
+			blockHeight: null,
+			blockHash: null,
+		});
+		expect(db.findOutput(accountId, "funding_tx_005", 2)?.spentInTxid).toBeNull();
+
+		const mined = spendTracker.processBlockSpends({
+			hash: "block_hash_101",
+			height: 101,
+			previousblockhash: "block_100",
+			time: 1700000050,
+			tx: [spendingTx],
+		} as unknown as ElementsBlock);
+		expect(mined).toHaveLength(1);
+		expect(mined[0]).toMatchObject({ spentInTxid: "sweep_tx_006", blockHeight: 101 });
+		// Once mined, the output is spent: a replay of the mempool spend reports nothing.
+		expect(spendTracker.processMempoolSpends(spendingTx)).toEqual([]);
+	});
+
 	it("handles reorg rollback: emits reorged events and restores spent outputs", () => {
 		const db = createDatabase(":memory:");
 		const accountId = "a4".repeat(32);

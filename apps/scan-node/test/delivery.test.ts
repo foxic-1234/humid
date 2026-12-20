@@ -57,7 +57,7 @@ describe("Delivery API", () => {
 		expect(res2Repeat.body.events).toEqual(res2.body.events);
 	});
 
-	it("serves the parents of a found transaction from RPC, but not the transaction itself", async () => {
+	it("serves a found transaction and its parents from RPC", async () => {
 		const db = createDatabase(":memory:");
 		const rpc = new MockElementsRpcClient();
 		const accountId = "c2".repeat(32);
@@ -93,7 +93,39 @@ describe("Delivery API", () => {
 
 		expect(res.status).toBe(200);
 		expect(res.body.events[0].prevTxHexes).toEqual([parent.rawHex]);
-		expect("rawTxHex" in res.body.events[0]).toBe(false);
+		expect(res.body.events[0].txHex).toBe(child.rawHex);
+	});
+
+	it("serves the spending transaction with a spent event", async () => {
+		const db = createDatabase(":memory:");
+		const rpc = new MockElementsRpcClient();
+		const accountId = "c3".repeat(32);
+		const spend = encodeRawElementsTransaction({
+			vin: [{ txid: "44".repeat(32), vout: 1, witness: ["55".repeat(64)] }],
+			vout: [{ scriptPubKeyHex: "0014" + "66".repeat(20), valueSats: 800n }],
+		});
+		rpc.addMempoolTx(spend.txid, spend.rawHex);
+		db.insertEvents([
+			{
+				accountId,
+				type: "spent",
+				txid: "44".repeat(32),
+				vout: 1,
+				k: 0,
+				labelIndex: null,
+				blockHeight: null,
+				blockHash: null,
+				spentInTxid: spend.txid,
+				createdAt: new Date().toISOString(),
+			},
+		]);
+
+		const url = new URL(`http://localhost:3000/v1/accounts/${accountId}/events?since=0`);
+		const res = await handleGetEvents(accountId, url, db, rpc);
+
+		expect(res.body.events[0].spentInTxHex).toBe(spend.rawHex);
+		expect(res.body.events[0].txHex).toBeUndefined();
+		expect(res.body.events[0].prevTxHexes).toBeUndefined();
 	});
 
 	it("serves authenticated GET /v1/accounts/:id/events via HTTP", async () => {

@@ -251,6 +251,7 @@ export class ChainIngestor {
 			try {
 				const rawTx = await this.rpcClient.getRawTransaction(txid, true);
 				if (typeof rawTx === "object" && rawTx !== null) {
+					this.spendTracker?.processMempoolSpends(rawTx as ElementsRpcTx);
 					await resolveTxPrevouts(rawTx as ElementsRpcTx, this.rpcClient, parentCache);
 					const tweakRecord = this.mempoolCache.addMempoolTx(rawTx as ElementsRpcTx);
 					if (tweakRecord && this.matcher) {

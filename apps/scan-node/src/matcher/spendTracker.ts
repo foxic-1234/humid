@@ -1,11 +1,43 @@
 import type { DatabaseAdapter, EventRecord } from "../db/types";
-import type { ElementsBlock } from "../elements/types";
+import type { ElementsBlock, ElementsRpcTx } from "../elements/types";
 
 export class SpendTracker {
 	private db: DatabaseAdapter;
 
 	constructor(db: DatabaseAdapter) {
 		this.db = db;
+	}
+
+	/**
+	 * Report spends of tracked outputs by a mempool transaction, as `spent` events without a block.
+	 * The outputs stay unspent in the database: the spend's block reports it again, and a spend that
+	 * is never mined leaves the output spendable (the wallet lets an unconfirmed spend expire).
+	 */
+	processMempoolSpends(tx: ElementsRpcTx): EventRecord[] {
+		const events: EventRecord[] = [];
+		for (const vin of tx.vin ?? []) {
+			if (vin.is_coinbase || !vin.txid || vin.vout === undefined) continue;
+			for (const out of this.db.findOutputsByOutpoint(vin.txid, vin.vout)) {
+				if (out.spentInTxid !== null) continue;
+				const [event] = this.db.insertEvents([
+					{
+						accountId: out.accountId,
+						type: "spent",
+						txid: out.txid,
+						vout: out.vout,
+						k: out.k,
+						labelIndex: out.labelIndex,
+						blockHeight: null,
+						blockHash: null,
+						blockTime: null,
+						spentInTxid: tx.txid,
+						createdAt: new Date().toISOString(),
+					},
+				]);
+				if (event) events.push(event);
+			}
+		}
+		return events;
 	}
 
 	/**

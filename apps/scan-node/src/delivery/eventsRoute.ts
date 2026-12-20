@@ -102,9 +102,14 @@ export async function handleGetEvents(
 	const events: EventRecord[] = [];
 
 	for (const ev of rawEvents) {
+		const funding = ev.type === "found" || ev.type === "confirmed";
 		const prevTxHexes =
-			(ev.type === "found" || ev.type === "confirmed") && rpcClient
-				? await getParentTxHexes(rpcClient, ev.txid)
+			funding && rpcClient ? await getParentTxHexes(rpcClient, ev.txid) : undefined;
+		// The transaction itself, so the wallet need not ask an explorer for it by txid.
+		const txHex = funding && rpcClient ? await getRawTxHex(rpcClient, ev.txid) : undefined;
+		const spentInTxHex =
+			ev.type === "spent" && ev.spentInTxid && rpcClient
+				? await getRawTxHex(rpcClient, ev.spentInTxid)
 				: undefined;
 
 		let blockTime = ev.blockTime ?? null;
@@ -119,6 +124,8 @@ export async function handleGetEvents(
 			...ev,
 			blockTime,
 			prevTxHexes,
+			...(txHex ? { txHex } : {}),
+			...(spentInTxHex ? { spentInTxHex } : {}),
 		});
 	}
 

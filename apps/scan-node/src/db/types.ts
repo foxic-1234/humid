@@ -50,6 +50,10 @@ export interface EventRecord {
 	blockTime?: number | null;
 	spentInTxid: string | null;
 	prevTxHexes?: string[] | null;
+	/** Delivered with `found` and `confirmed`: the transaction, from elementsd. */
+	txHex?: string;
+	/** Delivered with `spent`: the spending transaction. */
+	spentInTxHex?: string;
 	createdAt: string;
 }
 
