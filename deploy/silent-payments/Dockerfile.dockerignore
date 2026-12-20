@@ -1,0 +1,15 @@
+# Only what the Dockerfile copies: the repository also holds submodules, builds and secrets.
+*
+!package.json
+!bun.lock
+!tsconfig.json
+!apps/*/package.json
+!packages/*/package.json
+!apps/scan-node
+!apps/tweak-server
+!packages/sp-core
+**/node_modules
+**/test
+**/*.test.ts
+**/*.db*
+**/.env*

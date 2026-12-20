@@ -1,0 +1,118 @@
+# Сервер Silent Payments: testnet и mainnet
+
+Здесь всё, чтобы поднять на одном сервере два помощника кошелька Humid:
+
+- **Tweak-сервер** — раздаёт открытые данные блоков, из которых кошелёк сам находит свои платежи. Ключей не видит.
+- **Scan-нода** — сама ищет платежи за кошелёк. Для этого хранит его ключ сканирования (`b_scan`): видит все входящие Silent Payments и их суммы, но потратить не может.
+
+Обоим нужна нода Liquid (`elementsd`), она входит в комплект. Для каждой сети поднимается своя тройка контейнеров.
+
+| Контейнер               | Что делает                   | Порт на сервере (только `127.0.0.1`) |
+| ----------------------- | ---------------------------- | ------------------------------------ |
+| `elementsd-testnet`     | нода Liquid Testnet          | нет, доступна только внутри Docker   |
+| `tweak-server-testnet`  | tweak-сервер testnet         | 13352                                |
+| `scan-node-testnet`     | scan-нода testnet            | 13353                                |
+| `elementsd-mainnet`     | нода Liquid                  | нет, доступна только внутри Docker   |
+| `tweak-server-mainnet`  | tweak-сервер mainnet         | 23352                                |
+| `scan-node-mainnet`     | scan-нода mainnet            | 23353                                |
+| `caddy`                 | HTTPS для всех четырёх сразу | 80 и 443, открыты наружу             |
+
+## Что нужно
+
+- Linux-сервер (x86-64 или ARM64) с Docker и Compose v2.24 или новее.
+- Память: 4 ГБ на одну сеть, 8 ГБ на обе.
+- Диск: для mainnet документация Liquid называет около 50 ГБ и рост примерно на 10 ГБ в год. Берите SSD с запасом, от 100 ГБ на обе сети.
+- Для доступа из интернета — домен, который указывает на сервер, и открытые порты 80 и 443. Scan-нода работает с кошельком только по HTTPS (кроме `localhost`).
+
+## Запуск
+
+```bash
+git clone --branch sp/scan-modes https://github.com/foxic-1234/humid.git
+cd humid/deploy/silent-payments
+./init.sh        # создаёт .env со случайными паролями и ключами
+nano .env        # выбрать сети, см. ниже
+docker compose up -d --build
+```
+
+Сабмодули не нужны. Что именно запустится, решает одна строка в `.env`:
+
+```bash
+COMPOSE_PROFILES=testnet                 # только testnet
+COMPOSE_PROFILES=mainnet                 # только mainnet
+COMPOSE_PROFILES=testnet,mainnet         # обе сети
+COMPOSE_PROFILES=testnet,mainnet,proxy   # обе сети и HTTPS наружу
+```
+
+Для HTTPS вместе с `proxy` задайте ещё две строки. Сертификат Caddy получит и продлит сам:
+
+```bash
+DOMAIN=sp.example.com
+TRUSTED_PROXY_HOPS=1
+```
+
+`TRUSTED_PROXY_HOPS=1` ставьте только вместе с `proxy` (или своим обратным прокси): по нему серверы узнают настоящий адрес клиента и ограничивают частоту запросов каждому отдельно.
+
+Если `proxy` не нужен, но на сервере уже есть nginx или другой прокси, направьте его на порты из таблицы, а `TRUSTED_PROXY_HOPS=1` оставьте.
+
+## Первая синхронизация
+
+Нода сначала скачивает всю сеть, и только дойдя до стартового блока (2 500 000 в testnet, 3 400 000 в mainnet), серверы начинают индексировать. Это занимает часы, для mainnet — возможно, больше суток. До этого в их логах раз в пять минут появляется `Waiting for elementsd: at block …`.
+
+```bash
+# на каком блоке нода
+docker compose exec elementsd-testnet elements-cli -datadir=/data -conf=/data/rpc.conf getblockcount
+# что готово на серверах
+curl -s http://127.0.0.1:13352/v1/info   # tweak-сервер testnet
+curl -s http://127.0.0.1:13353/v1/info   # scan-нода testnet
+docker compose ps
+docker compose logs -f --tail 50 tweak-server-testnet scan-node-testnet
+```
+
+Для mainnet замените `testnet` на `mainnet`, а порты на 23352 и 23353. Всё готово, когда высота в `/v1/info` совпала с высотой ноды.
+
+## Подключение кошелька
+
+В кошельке: **Settings → Chains → нужная сеть → How payments are found**.
+
+| Режим        | Адрес с доменом                                 | Адрес на этом же компьютере |
+| ------------ | ----------------------------------------------- | --------------------------- |
+| Tweak server | `https://sp.example.com/testnet/tweaks`         | `http://127.0.0.1:13352`    |
+| Scan node    | `https://sp.example.com/testnet/scan`           | `http://127.0.0.1:13353`    |
+
+Для mainnet — `/mainnet/tweaks` и `/mainnet/scan`, порты 23352 и 23353. Кнопка **Test** проверяет, что сервер отвечает, служит той же сети и какие блоки у него есть.
+
+Чтобы сравнить скорость, в каждом режиме запустите **Rescan from block height** с одного и того же блока: таблица под выбором режима покажет число блоков, время и скорость.
+
+## Обслуживание
+
+**Обновление.** `git pull && docker compose up -d --build`. Данные лежат в томах Docker и сохраняются.
+
+**Остановка.** `docker compose stop`. Не убивайте `elementsd` принудительно: он дописывает базу при выходе, и compose ждёт его до десяти минут.
+
+**Выключить одну сеть.** Сначала `docker compose stop elementsd-testnet tweak-server-testnet scan-node-testnet`, затем уберите её из `COMPOSE_PROFILES`.
+
+**Резервная копия.** Сохраните `.env` отдельно от сервера. Ключи `*_KMS_MASTER_KEY` шифруют ключи кошельков в базе scan-ноды: без них база бесполезна, а кошелькам придётся регистрироваться заново. Блоки и индексы копировать незачем, они восстанавливаются сами.
+
+**Начать с более раннего блока.** Индекс растёт только вверх, поэтому его надо построить заново:
+
+```bash
+docker compose rm -sf tweak-server-testnet scan-node-testnet
+docker volume rm humid-sp_tweak-server-testnet humid-sp_scan-node-testnet
+# изменить TESTNET_START_HEIGHT в .env
+docker compose up -d
+```
+
+Вместе с томом scan-ноды удаляются зарегистрированные аккаунты. Кошельки зарегистрируются снова при следующем обновлении.
+
+## Если что-то не так
+
+| Признак                                                | Причина и что делать                                                                                                        |
+| ------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------- |
+| `run ./init.sh first`                                  | Нет файла `.env`: запустите `./init.sh`.                                                                                    |
+| Кошелёк пишет `The server does not answer`             | Проверьте `curl` на сервере, затем домен, порты 80 и 443 и `docker compose logs caddy`.                                     |
+| Caddy отвечает 502                                     | Нужная сеть не запущена: проверьте `COMPOSE_PROFILES` и `docker compose ps`.                                                |
+| `elementsd runs chain …, refusing` или `not testnet`   | Сервер смотрит на ноду другой сети. Со штатным `docker-compose.yml` так не бывает: верните изменённый `ELEMENTSD_RPC_URL`.  |
+| Кошелёк пишет, что на ноде нет блоков ниже некоторого  | История кошелька началась раньше стартового блока сервера. Постройте индекс заново с более раннего блока.                   |
+| Нода не растёт                                         | `docker compose logs --tail 50 elementsd-testnet`; чаще всего кончилось место на диске.                                     |
+
+Подробности протокола scan-ноды — в `docs/scan-node-protocol.md`, эксплуатации — в `docs/scan-node-operations.md`, о том, чему кошелёк доверяет, — в `docs/wallet-scanner-security.md`.

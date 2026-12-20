@@ -1,0 +1,132 @@
+# Silent Payments backend: elementsd, the tweak server and the scan node, per network.
+# COMPOSE_PROFILES in .env picks what runs: testnet, mainnet, proxy. See README.md.
+name: humid-sp
+
+x-elementsd: &elementsd
+  build: ./elementsd
+  image: humid-sp-elementsd:23.3.4
+  restart: unless-stopped
+  # elementsd flushes its database on exit: a kill can force a long reindex.
+  stop_grace_period: 10m
+  healthcheck:
+    test: ["CMD", "elements-cli", "-datadir=/data", "-conf=/data/rpc.conf", "getblockcount"]
+    interval: 30s
+    timeout: 20s
+    start_period: 10m
+
+x-elementsd-env: &elementsd-env
+  ELEMENTSD_RPC_USER: ${ELEMENTSD_RPC_USER:-elements}
+  ELEMENTSD_RPC_PASS: ${ELEMENTSD_RPC_PASS:?run ./init.sh first}
+  ELEMENTS_DBCACHE: ${ELEMENTS_DBCACHE:-1024}
+
+x-tweak-server: &tweak-server
+  build:
+    context: ../..
+    dockerfile: deploy/silent-payments/Dockerfile
+    target: tweak-server
+  image: humid-sp-tweak-server
+  restart: unless-stopped
+
+x-scan-node: &scan-node
+  build:
+    context: ../..
+    dockerfile: deploy/silent-payments/Dockerfile
+    target: scan-node
+  image: humid-sp-scan-node
+  restart: unless-stopped
+
+x-service-env: &service-env
+  ELEMENTSD_RPC_USER: ${ELEMENTSD_RPC_USER:-elements}
+  ELEMENTSD_RPC_PASS: ${ELEMENTSD_RPC_PASS:?run ./init.sh first}
+  # 1 behind the bundled Caddy; 0 when clients connect straight to the ports below.
+  TRUSTED_PROXY_HOPS: ${TRUSTED_PROXY_HOPS:-0}
+
+services:
+  elementsd-testnet:
+    <<: *elementsd
+    profiles: [testnet]
+    environment:
+      <<: *elementsd-env
+      ELEMENTS_CHAIN: liquidtestnet
+    volumes: [elementsd-testnet:/data]
+
+  tweak-server-testnet:
+    <<: *tweak-server
+    profiles: [testnet]
+    depends_on: [elementsd-testnet]
+    environment:
+      <<: *service-env
+      NETWORK: testnet
+      ELEMENTSD_RPC_URL: http://elementsd-testnet:7041
+      START_HEIGHT: ${TESTNET_START_HEIGHT:-2500000}
+    ports: ["127.0.0.1:${TESTNET_TWEAK_PORT:-13352}:3352"]
+    volumes: [tweak-server-testnet:/data]
+
+  scan-node-testnet:
+    <<: *scan-node
+    profiles: [testnet]
+    depends_on: [elementsd-testnet]
+    environment:
+      <<: *service-env
+      NETWORK: liquid-testnet
+      ELEMENTSD_RPC_URL: http://elementsd-testnet:7041
+      START_HEIGHT: ${TESTNET_START_HEIGHT:-2500000}
+      KMS_LOCAL_MASTER_KEY: ${TESTNET_KMS_MASTER_KEY:-}
+    ports: ["127.0.0.1:${TESTNET_SCAN_PORT:-13353}:3353"]
+    volumes: [scan-node-testnet:/data]
+
+  elementsd-mainnet:
+    <<: *elementsd
+    profiles: [mainnet]
+    environment:
+      <<: *elementsd-env
+      ELEMENTS_CHAIN: liquidv1
+    volumes: [elementsd-mainnet:/data]
+
+  tweak-server-mainnet:
+    <<: *tweak-server
+    profiles: [mainnet]
+    depends_on: [elementsd-mainnet]
+    environment:
+      <<: *service-env
+      NETWORK: mainnet
+      ELEMENTSD_RPC_URL: http://elementsd-mainnet:7041
+      START_HEIGHT: ${MAINNET_START_HEIGHT:-3400000}
+    ports: ["127.0.0.1:${MAINNET_TWEAK_PORT:-23352}:3352"]
+    volumes: [tweak-server-mainnet:/data]
+
+  scan-node-mainnet:
+    <<: *scan-node
+    profiles: [mainnet]
+    depends_on: [elementsd-mainnet]
+    environment:
+      <<: *service-env
+      NETWORK: liquid-mainnet
+      ELEMENTSD_RPC_URL: http://elementsd-mainnet:7041
+      START_HEIGHT: ${MAINNET_START_HEIGHT:-3400000}
+      KMS_LOCAL_MASTER_KEY: ${MAINNET_KMS_MASTER_KEY:-}
+    ports: ["127.0.0.1:${MAINNET_SCAN_PORT:-23353}:3353"]
+    volumes: [scan-node-mainnet:/data]
+
+  # HTTPS for both networks on one domain, with a certificate from Let's Encrypt.
+  caddy:
+    image: caddy:2-alpine
+    profiles: [proxy]
+    restart: unless-stopped
+    environment:
+      DOMAIN: ${DOMAIN:-localhost}
+    ports: ["80:80", "443:443"]
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+
+volumes:
+  elementsd-testnet:
+  tweak-server-testnet:
+  scan-node-testnet:
+  elementsd-mainnet:
+  tweak-server-mainnet:
+  scan-node-mainnet:
+  caddy-data:
+  caddy-config:

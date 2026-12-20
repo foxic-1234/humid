@@ -1,0 +1,27 @@
+{
+	admin off
+}
+
+{$DOMAIN} {
+	encode zstd gzip
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+	}
+
+	# The wallet is given the URL with its prefix, e.g. https://sp.example.com/testnet/tweaks.
+	# A network that does not run answers 502.
+	handle_path /testnet/tweaks/* {
+		reverse_proxy tweak-server-testnet:3352
+	}
+	handle_path /testnet/scan/* {
+		reverse_proxy scan-node-testnet:3353
+	}
+	handle_path /mainnet/tweaks/* {
+		reverse_proxy tweak-server-mainnet:3352
+	}
+	handle_path /mainnet/scan/* {
+		reverse_proxy scan-node-mainnet:3353
+	}
+	respond 404
+}
