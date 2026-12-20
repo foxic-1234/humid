@@ -217,6 +217,20 @@ export function deriveSharedSecretRecipient(
 }
 
 /**
+ * The recipient's scalar for its shared secret from a transaction's inputs:
+ * S = (input_hash · b_scan) · A, for a caller that multiplies A elsewhere (a native library).
+ *
+ * @returns 32-byte big-endian scalar in [1, n - 1]; the caller zeroizes it after use
+ */
+export function recipientSharedSecretScalar(
+	b_scan: bigint | Uint8Array,
+	inputHash: bigint | Uint8Array,
+): Uint8Array {
+	const product = (toScalarBigInt(b_scan) * toScalarBigInt(inputHash)) % CURVE_ORDER_Q;
+	return numberToBytesBE(product, 32);
+}
+
+/**
  * Compute shared secret S directly from a transaction tweak point:
  * S = b_scan · tweak
  * where tweak = input_hash · A

@@ -28,11 +28,13 @@ import {
 	K_MAX,
 	matchCandidateOutputs,
 	matchTxForRecipient,
+	matchTxWithSharedSecret,
 	MissingPrevoutError,
 	NUMS_H_HEX,
 	outpointToBytes,
 	parseSilentPaymentAddress,
 	precomputeLabelPoints,
+	recipientSharedSecretScalar,
 	scanTxForRecipient,
 	type SpTransaction,
 	type SpTxInput,
@@ -321,6 +323,71 @@ describe("@humid/sp-core: ELIP-352 / BIP-352 Core Primitives", () => {
 				[1, 0, undefined],
 			]);
 		}
+	});
+
+	it("recipientSharedSecretScalar · A is the recipient's S", () => {
+		for (let i = 0; i < 16; i++) {
+			const A = secp256k1.getPublicKey(secp256k1.utils.randomSecretKey(), true);
+			const { scanKey } = randomRecipientKeys();
+			const inputHash = sha256(new Uint8Array([0xc0, i]));
+
+			const scalar = recipientSharedSecretScalar(scanKey.privateKey, inputHash);
+
+			expect(scalar.length).toBe(32);
+			expect(
+				bytesToHex(secp256k1.Point.fromHex(A).multiply(bytesToNumberBE(scalar)).toRawBytes(true)),
+			).toBe(bytesToHex(deriveSharedSecretRecipient(scanKey.privateKey, inputHash, A)));
+		}
+	});
+
+	it("matchTxWithSharedSecret matches matchTxForRecipient for the same S, labels included", () => {
+		for (let i = 0; i < 8; i++) {
+			const keys = randomRecipientKeys();
+			const inPriv = secp256k1.utils.randomSecretKey();
+			const inPub = secp256k1.getPublicKey(inPriv, true);
+			const inTxid = bytesToHex(sha256(new Uint8Array([0xd0, i])));
+			const inputHash = computeInputsHash(findSmallestOutpoint([{ txid: inTxid, vout: i }]), inPub);
+			const S = deriveSharedSecretSender(inputHash, inPriv, keys.scanKey.publicKey);
+			const labeled = deriveLabeledSpendPublicKey(
+				keys.spendKey.publicKey,
+				computeLabelTweak(keys.scanKey.privateKey, 5),
+			);
+			const P0 = deriveOneTimePublicKey(keys.spendKey.publicKey, computeOutputTweak(S, 0));
+			const P1 = deriveOneTimePublicKey(labeled, computeOutputTweak(S, 1));
+			const tx: SpTransaction = {
+				txid: bytesToHex(sha256(new Uint8Array([0xe0, i]))),
+				vin: [p2wpkhInput(inPub, inTxid, i)],
+				vout: [
+					{ outputIndex: 0, scriptPubKey: "5120" + bytesToHex(P1.xOnly) },
+					{ outputIndex: 1, scriptPubKey: "0014" + "22".repeat(20) },
+					{ outputIndex: 2, scriptPubKey: "5120" + bytesToHex(P0.xOnly) },
+				],
+			};
+			const labelMap = precomputeLabelPoints(keys.scanKey.privateKey, [0, 5]);
+
+			const viaTweak = matchTxForRecipient(
+				tx,
+				computeTxTweak(tx)!.tweak,
+				keys.scanKey.privateKey,
+				keys.spendKey.publicKey,
+				labelMap,
+			);
+			const viaS = matchTxWithSharedSecret(tx, S, keys.spendKey.publicKey, labelMap);
+
+			const summary = (ms: typeof viaS) =>
+				ms.map((m) => [m.k, m.outputIndex, m.labelIndex, bytesToHex(m.S), m.tk.toString()]);
+			expect(summary(viaS)).toEqual(summary(viaTweak));
+			expect(viaS.map((m) => [m.k, m.outputIndex, m.labelIndex])).toEqual([
+				[0, 2, undefined],
+				[1, 0, 5],
+			]);
+		}
+	});
+
+	it("matchTxWithSharedSecret rejects a shared secret that is not a compressed point", () => {
+		const { spendKey } = randomRecipientKeys();
+		const tx: SpTransaction = { txid: "00".repeat(32), vin: [], vout: [] };
+		expect(() => matchTxWithSharedSecret(tx, new Uint8Array(32), spendKey.publicKey)).toThrow();
 	});
 
 	it("excludes peg-in inputs from A while keeping them in outpoint_L", () => {

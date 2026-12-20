@@ -454,6 +454,28 @@ export function scanTxForRecipient(
 	return matchTxOutputs(parsedTx, S, B_spend, labelMap, kMax);
 }
 
+/**
+ * Match a transaction's Taproot outputs for a recipient whose shared secret S was derived elsewhere,
+ * e.g. by a native library: `b_scan · tweak`, or `(input_hash · b_scan) · A` with
+ * `recipientSharedSecretScalar`. Same matches as `matchTxForRecipient` for that S.
+ *
+ * @param S 33-byte compressed shared secret point
+ * @param labels Precomputed label points from `precomputeLabelPoints`; none matches the base key only
+ */
+export function matchTxWithSharedSecret(
+	tx: SpTransaction | string,
+	S: Uint8Array,
+	B_spend: Uint8Array,
+	labels?: Map<string, { labelIndex: number; labelTweak: bigint }>,
+	kMax = K_MAX,
+): SpRecipientMatch[] {
+	if (S.length !== 33) {
+		throw new Error(`Shared secret must be a 33-byte compressed point, got ${S.length} bytes`);
+	}
+	const parsedTx = typeof tx === "string" ? parseRawElementsTransaction(tx) : tx;
+	return matchTxOutputs(parsedTx, S, B_spend, labels, kMax);
+}
+
 /** Match a transaction's Taproot outputs against B_spend for the shared secret S. */
 function matchTxOutputs(
 	parsedTx: SpTransaction,

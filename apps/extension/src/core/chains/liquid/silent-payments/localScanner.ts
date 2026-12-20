@@ -2,11 +2,10 @@ import {
 	deriveBlindingKey,
 	encodeTaprootAddress,
 	hasTaprootOutput,
-	matchTxForRecipient,
+	matchTxWithSharedSecret,
 	parseRawElementsBlock,
 	parseRawElementsTransaction,
 	precomputeLabelPoints,
-	scanTxForRecipient,
 	type SpTransaction,
 	zeroizeBuffer,
 } from "@humid/sp-core";
@@ -41,6 +40,7 @@ import { MAX_SILENT_PAYMENT_LABELS, SP_CHANGE_LABEL_INDICES } from "./labelLimit
 import { adoptSilentPaymentLabels } from "./labels";
 import { resolveScanSource, scanSourceKey } from "./scanSource";
 import { finishScanTiming, noteServerFailure, startScanTiming } from "./scanTimings";
+import { sharedSecretFromInputs, sharedSecretsFromTweaks } from "./sharedSecret";
 import {
 	clearSilentPaymentSpendCheck,
 	expireUnconfirmedSilentPaymentSpend,
@@ -622,20 +622,12 @@ async function scanTransaction({
 
 	if (!tweak) await resolveMissingPrevouts(tx.vin, explorerApi);
 
-	const matches = tweak
-		? matchTxForRecipient(
-				tx,
-				tweak,
-				recipientKeys.scanKey.privateKey,
-				recipientKeys.spendKey.publicKey,
-				labelMap,
-			)
-		: scanTxForRecipient(
-				tx,
-				recipientKeys.scanKey.privateKey,
-				recipientKeys.spendKey.publicKey,
-				labelMap,
-			);
+	const S = tweak
+		? (await sharedSecretsFromTweaks(recipientKeys.scanKey.privateKey, [tweak]))[0]
+		: await sharedSecretFromInputs(recipientKeys.scanKey.privateKey, tx);
+	const matches = S
+		? matchTxWithSharedSecret(tx, S, recipientKeys.spendKey.publicKey, labelMap)
+		: [];
 	const discovered: TrackedSilentPaymentUtxo[] = [];
 
 	for (const match of matches) {
@@ -992,28 +984,39 @@ async function scanListedBlock(
 }
 
 /**
- * Whether a tweak server's block holds something for the account: an output its tweak matches, or
- * a spend of an output the account watches. Such a block is fetched raw and scanned like any other.
+ * The blocks of a tweak server's window that hold something for the account: an output a tweak
+ * matches, or a spend of an output the account watches. Such a block is fetched raw and scanned
+ * like any other. The shared secrets of the whole window are computed in one call.
  */
-function serverBlockNeedsRaw(block: TweakServerBlock, ctx: ScanContext): boolean {
-	if (block.spends.some(([txid, vout]) => ctx.unspent.has(outpointKey(txid, vout)))) return true;
-	return block.txs.some(
-		(t) =>
-			matchTxForRecipient(
-				{
-					txid: t.txid,
-					vin: [],
-					vout: t.outs.map(([outputIndex, xOnly]) => ({
-						outputIndex,
-						scriptPubKey: `5120${xOnly}`,
-					})),
-				},
-				hexToBytes(t.tweak),
-				ctx.recipientKeys.scanKey.privateKey,
-				ctx.recipientKeys.spendKey.publicKey,
-				ctx.labelMap,
-			).length > 0,
+async function serverBlocksNeedingRaw(
+	blocks: TweakServerBlock[],
+	ctx: ScanContext,
+): Promise<Set<number>> {
+	const needed = new Set<number>();
+	blocks.forEach((b, i) => {
+		if (b.spends.some(([txid, vout]) => ctx.unspent.has(outpointKey(txid, vout)))) needed.add(i);
+	});
+	const candidates = blocks.flatMap((b, i) => (needed.has(i) ? [] : b.txs.map((t) => ({ i, t }))));
+	const secrets = await sharedSecretsFromTweaks(
+		ctx.recipientKeys.scanKey.privateKey,
+		candidates.map(({ t }) => hexToBytes(t.tweak)),
 	);
+	candidates.forEach(({ i, t }, j) => {
+		if (needed.has(i)) return;
+		const tx: SpTransaction = {
+			txid: t.txid,
+			vin: [],
+			vout: t.outs.map(([outputIndex, xOnly]) => ({ outputIndex, scriptPubKey: `5120${xOnly}` })),
+		};
+		const matches = matchTxWithSharedSecret(
+			tx,
+			secrets[j]!,
+			ctx.recipientKeys.spendKey.publicKey,
+			ctx.labelMap,
+		);
+		if (matches.length > 0) needed.add(i);
+	});
+	return needed;
 }
 
 /**
@@ -1938,10 +1941,7 @@ export async function syncFromExplorer(options: {
 					previousblockhash: b.prev || undefined,
 					timestamp: b.time,
 				}));
-				const needed = new Set<number>();
-				blocks.forEach((b, i) => {
-					if (serverBlockNeedsRaw(b, ctx)) needed.add(i);
-				});
+				const needed = await serverBlocksNeedingRaw(blocks, ctx);
 				const index = ctx.spentIndex;
 				const changed = backfill && index ? indexServerSpends(index, blocks) : new Set<number>();
 				if (index && changed.size > 0) {
