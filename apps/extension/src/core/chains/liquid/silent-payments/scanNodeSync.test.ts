@@ -192,11 +192,14 @@ function explorerChainResponse(u: URL, view: ChainView): Response | null {
 
 function mockNetwork({
 	chainView = {},
+	eventTxs,
 	events = [],
 	published = {},
 	route,
 }: {
 	chainView?: ChainView;
+	/** The node says it sends every event's transaction it has. */
+	eventTxs?: boolean;
 	events?: ScanNodeEvent[];
 	published?: Record<string, PublishedTx>;
 	route?: (call: Call) => Response | null;
@@ -233,7 +236,12 @@ function mockNetwork({
 		if (url.pathname.endsWith("/events")) {
 			const since = Number(url.searchParams.get("since"));
 			const pending = events.filter((e) => e.seq > since);
-			return json({ events: pending, hasMore: false, nextSeq: pending.at(-1)?.seq ?? since });
+			return json({
+				events: pending,
+				hasMore: false,
+				nextSeq: pending.at(-1)?.seq ?? since,
+				...(eventTxs ? { eventTxs } : {}),
+			});
 		}
 		return json(LIVE_STATUS);
 	}) as unknown as typeof fetch;
@@ -706,6 +714,49 @@ describe("scan node client and event sync", () => {
 
 			await expect(sync()).rejects.toThrow("quota exceeded");
 			expect(await cursor()).toBe(2);
+		});
+	});
+
+	describe("events without their transaction from a node that sends them", () => {
+		const namesATransaction = (calls: Call[]) =>
+			calls.some((c) => c.url.hostname !== "localhost" && c.url.pathname.includes("/tx/"));
+
+		it("discards a payment without asking the explorer about it", async () => {
+			const txid = "ab".repeat(32);
+			const calls = mockNetwork({
+				eventTxs: true,
+				events: [
+					{
+						blockHeight: 251,
+						blockHash: "cd".repeat(32),
+						seq: 7,
+						txid,
+						type: "confirmed",
+						vout: 0,
+					},
+				],
+			});
+
+			await sync();
+
+			expect(await tracked(txid)).toBeUndefined();
+			expect(await cursor()).toBe(7);
+			expect(namesATransaction(calls)).toBe(false);
+		});
+
+		it("discards a spend without asking the explorer about the output", async () => {
+			const txid = "ac".repeat(32);
+			await saveUtxo(txid);
+			const calls = mockNetwork({
+				eventTxs: true,
+				events: [{ seq: 8, spentInTxid: "ad".repeat(32), txid, type: "spent", vout: 0 }],
+			});
+
+			await sync();
+
+			expect((await tracked(txid))?.spent).toBeFalsy();
+			expect(await cursor()).toBe(8);
+			expect(namesATransaction(calls)).toBe(false);
 		});
 	});
 

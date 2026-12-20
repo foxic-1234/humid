@@ -183,7 +183,11 @@ async function ensureRegistered(
  * by itself: it can only hold events back. Returns false if the explorer gave no answer, so the
  * event has to be asked about again.
  */
-async function applyEvent(event: ScanNodeEvent, options: SyncOptions): Promise<boolean> {
+async function applyEvent(
+	event: ScanNodeEvent,
+	options: SyncOptions,
+	nodeSendsTxs: boolean,
+): Promise<boolean> {
 	const { chain, recipientKeys, silentPaymentAddress } = options;
 	const explorerApi = pickExplorerApi(buildExplorerApis(chain));
 	const discard = (why: string) =>
@@ -192,6 +196,11 @@ async function applyEvent(event: ScanNodeEvent, options: SyncOptions): Promise<b
 	switch (event.type) {
 		case "found":
 		case "confirmed": {
+			// Asking the explorer for it by txid would name the account's payment.
+			if (nodeSendsTxs && !event.txHex) {
+				discard("the node's elementsd does not know the transaction");
+				return true;
+			}
 			try {
 				const utxo = await verifyAndUnblindEvent({
 					chain,
@@ -212,6 +221,10 @@ async function applyEvent(event: ScanNodeEvent, options: SyncOptions): Promise<b
 		case "spent": {
 			if (event.spentInTxHex && event.spentInTxid) {
 				return applySentSpend(event, options, explorerApi, discard);
+			}
+			if (nodeSendsTxs) {
+				discard("the node's elementsd does not know the spending transaction");
+				return true;
 			}
 			// An older node, without the spending transaction: ask the explorer about the output.
 			const outspend = await fetchOutspend(explorerApi, event.txid, event.vout);
@@ -450,7 +463,7 @@ export async function syncFromScanNode(
 		const page = await fetchScanNodeEvents(account, cursor);
 		for (const event of page.events) {
 			if (!isCurrent()) return "searching";
-			if (!(await applyEvent(event, options))) return "waiting";
+			if (!(await applyEvent(event, options, page.eventTxs === true))) return "waiting";
 			if (!isCurrent()) return "searching";
 			cursor = event.seq;
 			await saveNodeCursor(account, options, cursor);

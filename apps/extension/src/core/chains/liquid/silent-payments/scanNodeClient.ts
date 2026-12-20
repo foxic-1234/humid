@@ -37,6 +37,11 @@ export interface ScanNodeEventsResponse {
 	events: ScanNodeEvent[];
 	nextSeq: number;
 	hasMore: boolean;
+	/**
+	 * The node sends every event's transaction it has: an event without one names a transaction its
+	 * elementsd does not know. Absent from older nodes, whose events are checked by txid.
+	 */
+	eventTxs?: boolean;
 }
 
 export interface ScanNodeStatusResponse {
