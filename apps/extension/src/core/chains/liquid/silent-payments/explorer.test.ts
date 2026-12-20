@@ -775,6 +775,33 @@ describe("adaptive explorer rate", () => {
 		expect(explorerRateForTesting(url)).toBe(1);
 	});
 
+	it("passes over a fallback at once if it does not answer, after three errors if it does", async () => {
+		const primary = "https://blockstream.info/liquidtestnet/api";
+		const fallback = "https://liquid.network/liquidtestnet/api";
+		const ask = () => {
+			later(1001);
+			return fetchFromExplorer(`${fallback}/blocks/tip/height`).catch(() => undefined);
+		};
+		status = 502;
+		await ask();
+		await ask();
+		expect(uncappedExplorerApi([primary, fallback])).toBe(fallback);
+		// An answer in between starts the count over.
+		status = 200;
+		await ask();
+		status = 502;
+		await ask();
+		await ask();
+		expect(uncappedExplorerApi([primary, fallback])).toBe(fallback);
+		await ask();
+		expect(uncappedExplorerApi([primary, fallback])).toBeUndefined();
+
+		resetExplorerLimiterForTesting();
+		status = 0;
+		await ask();
+		expect(uncappedExplorerApi([primary, fallback])).toBeUndefined();
+	});
+
 	it("keeps the fallback explorer under its own ceiling", async () => {
 		const fallback = "https://liquid.network/liquidtestnet/api/blocks/tip/height";
 		for (let step = 0; step < 10; step++) {

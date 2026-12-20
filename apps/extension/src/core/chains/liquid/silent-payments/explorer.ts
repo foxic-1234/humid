@@ -503,14 +503,16 @@ function rateDown(limiter: ExplorerLimiter): void {
 
 /**
  * A failure without a 429: slower at once, passed over after `FAILURES_BEFORE_AVOID` in a row. A
- * fallback is passed over at its first failure, and for long: it is there only for when the
- * primary fails, and one that cannot be reached (blocked in some networks) costs a timeout a
- * request.
+ * fallback that does not answer is passed over at its first failure, and for long: it is there only
+ * for when the primary fails, and one that cannot be reached (blocked in some networks) costs a
+ * timeout a request. One that answers with an error (`answered`) gets the same three tries: a
+ * single 502 would leave a long scan to the hourly budget of the primary.
  */
-function failed(limiter: ExplorerLimiter): void {
+function failed(limiter: ExplorerLimiter, answered: boolean): void {
 	rateDown(limiter);
 	limiter.consecutiveFailures++;
-	if (FALLBACK_EXPLORER_ORIGINS.has(limiter.origin)) {
+	const often = limiter.consecutiveFailures >= FAILURES_BEFORE_AVOID;
+	if (FALLBACK_EXPLORER_ORIGINS.has(limiter.origin) && (often || !answered)) {
 		const now = Date.now();
 		// Requests in flight fail together: only the first of them sets the probe's wait.
 		if (limiter.probeAfter === 0) {
@@ -521,7 +523,7 @@ function failed(limiter: ExplorerLimiter): void {
 			limiter.probeAfter = now + limiter.probeInterval;
 		}
 		limiter.avoidUntil = now + FALLBACK_FAILED_AVOID_MS;
-	} else if (limiter.consecutiveFailures >= FAILURES_BEFORE_AVOID) {
+	} else if (often) {
 		limiter.avoidUntil = Date.now() + RATE_LIMITED_AVOID_MS;
 	}
 	persistLimiter(limiter);
@@ -628,7 +630,7 @@ export async function fetchFromExplorer(
 		try {
 			res = await fetchWithTimeout(url, init, timeoutMs);
 		} catch (error) {
-			failed(limiter);
+			failed(limiter, false);
 			throw error;
 		}
 		if (res.status === 429) {
@@ -653,7 +655,7 @@ export async function fetchFromExplorer(
 			limiter.probeAfter = 0;
 			persistLimiter(limiter);
 		} else if (res.status >= 500) {
-			failed(limiter);
+			failed(limiter, true);
 		} else {
 			limiter.consecutiveFailures = 0;
 			limiter.consecutiveRateLimits = 0;
