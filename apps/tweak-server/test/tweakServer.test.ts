@@ -15,7 +15,7 @@ import { bytesToHex, hexToBytes } from "@noble/hashes/utils.js";
 import { type IndexedBlock, indexBlock } from "../src/blockIndex";
 import type { ElementsRpcTx } from "../src/elements/types";
 import { Ingestor } from "../src/ingestor";
-import { createHandler, MAX_BLOCKS_PER_REQUEST, RateLimiter } from "../src/server";
+import { clientIp, createHandler, MAX_BLOCKS_PER_REQUEST, RateLimiter } from "../src/server";
 import { BlockStore } from "../src/store";
 import { MockElementsRpc } from "./mockElementsRpc";
 
@@ -245,5 +245,22 @@ describe("HTTP API", () => {
 		expect(limiter.allow("a", 0)).toBe(false);
 		expect(limiter.allow("b", 0)).toBe(true);
 		expect(limiter.allow("a", 30_000)).toBe(true);
+	});
+});
+
+describe("clientIp", () => {
+	const ask = (forwarded?: string) =>
+		new Request("http://localhost/v1/info", {
+			headers: forwarded ? { "X-Forwarded-For": forwarded } : {},
+		});
+
+	test("ignores the header when clients connect directly", () => {
+		expect(clientIp(ask("1.1.1.1"), "9.9.9.9", 0)).toBe("9.9.9.9");
+	});
+
+	test("takes the entry the outermost trusted proxy added, not what the client sent", () => {
+		expect(clientIp(ask("6.6.6.6, 1.1.1.1"), "172.18.0.2", 1)).toBe("1.1.1.1");
+		expect(clientIp(ask("6.6.6.6, 1.1.1.1, 10.0.0.1"), "172.18.0.2", 2)).toBe("1.1.1.1");
+		expect(clientIp(ask(), "172.18.0.2", 1)).toBe("172.18.0.2");
 	});
 });

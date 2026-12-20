@@ -20,6 +20,8 @@ The server holds no key and serves the same data to every wallet: the wallet com
 
 ## Running
 
+On a server, run it in Docker next to elementsd: see `deploy/silent-payments`. By hand:
+
 elementsd needs `getblock` verbosity 3 (Elements 23 or later), which gives each input its prevout; no `txindex` is needed.
 
 ```bash
@@ -39,7 +41,8 @@ START_HEIGHT=2900000 bun run tweak-server:start
 | `RPC_CONCURRENCY`     | `8`                         | `getblock` calls in flight                                 |
 | `POLL_INTERVAL_MS`    | `5000`                      | Pause between steps once at the tip                        |
 | `REQUESTS_PER_MINUTE` | `600`                       | Requests per client IP; `0` for no limit                   |
+| `TRUSTED_PROXY_HOPS` | `0` | Reverse proxies in front; the client IP is then read from `X-Forwarded-For` |
 
 To index from a lower height later, delete the database: the server only extends the range it has upward.
 
-In the wallet, set **Silent Payments tweak server** in the chain settings to the server's URL (without `/v1`).
+In the wallet, open the chain settings, choose **Tweak server** under **How payments are found**, and enter the server's URL (without `/v1`).

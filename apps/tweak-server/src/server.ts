@@ -41,6 +41,19 @@ export class RateLimiter {
 	}
 }
 
+/**
+ * The client's address behind `trustedHops` reverse proxies: the entry the outermost of them added
+ * to `X-Forwarded-For`. Entries left of it came with the request and prove nothing.
+ */
+export function clientIp(req: Request, peer: string, trustedHops: number): string {
+	if (trustedHops <= 0) return peer;
+	const chain = (req.headers.get("x-forwarded-for") ?? "")
+		.split(",")
+		.map((entry) => entry.trim())
+		.filter(Boolean);
+	return chain.at(-trustedHops) ?? peer;
+}
+
 const CORS_HEADERS = {
 	// Public chain data, no credentials: any origin (the wallet runs as an extension) may read it.
 	"Access-Control-Allow-Origin": "*",

@@ -16,6 +16,11 @@ export type TweakServerConfig = {
 	rpcConcurrency: number;
 	pollIntervalMs: number;
 	requestsPerMinute: number;
+	/**
+	 * Reverse proxies in front of the server, each adding the address it was asked from to
+	 * `X-Forwarded-For`; 0 when clients connect directly, and the header is then ignored.
+	 */
+	trustedProxyHops: number;
 };
 
 const POLICY_ASSETS: Partial<Record<TweakServerNetwork, string>> = {
@@ -54,5 +59,6 @@ export function loadConfig(
 		rpcConcurrency: Math.max(1, int(env, "RPC_CONCURRENCY", 8)),
 		pollIntervalMs: int(env, "POLL_INTERVAL_MS", 5000),
 		requestsPerMinute: int(env, "REQUESTS_PER_MINUTE", 600),
+		trustedProxyHops: int(env, "TRUSTED_PROXY_HOPS", 0),
 	};
 }

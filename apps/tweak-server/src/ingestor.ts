@@ -23,6 +23,8 @@ export type IngestorOptions = {
 	pollIntervalMs?: number;
 };
 
+const WAIT_LOG_INTERVAL_MS = 5 * 60_000;
+
 /** Map `items` through `fn` with at most `limit` calls running, keeping their order. */
 async function mapLimit<T, R>(
 	items: T[],
@@ -45,6 +47,7 @@ async function mapLimit<T, R>(
 export class Ingestor {
 	private chainChecked = false;
 	private running = false;
+	private waitLoggedAt = -Infinity;
 	private timer: ReturnType<typeof setTimeout> | undefined;
 	/** Whether the last step found the store at elementsd's tip. */
 	synced = false;
@@ -89,6 +92,13 @@ export class Ingestor {
 		throw new Error(`No common ancestor within ${MAX_REORG_DEPTH} blocks of ${height}`);
 	}
 
+	/** Now and then, say what an empty server waits for: elementsd's first sync takes hours. */
+	private logWaiting(rpcTip: number, from: number): void {
+		if (Date.now() - this.waitLoggedAt < WAIT_LOG_INTERVAL_MS) return;
+		this.waitLoggedAt = Date.now();
+		logger.info(`Waiting for elementsd: at block ${rpcTip}, indexing starts at ${from}`);
+	}
+
 	/** Index the next batch of blocks; returns how many were stored. */
 	async syncStep(): Promise<number> {
 		await this.assertChain();
@@ -102,7 +112,9 @@ export class Ingestor {
 
 		const from = tip ? tip.height + 1 : this.options.startHeight;
 		if (from > rpcTip) {
-			this.synced = true;
+			// Nothing is stored yet and elementsd is still below the first block to index.
+			if (!tip) this.logWaiting(rpcTip, from);
+			this.synced = tip !== null;
 			return 0;
 		}
 		this.synced = false;

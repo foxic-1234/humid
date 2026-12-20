@@ -2,7 +2,7 @@ import { loadConfig } from "./config";
 import { HttpElementsRpcClient } from "./elements/rpcClient";
 import { Ingestor } from "./ingestor";
 import { logger } from "./logger";
-import { createHandler } from "./server";
+import { clientIp, createHandler } from "./server";
 import { BlockStore } from "./store";
 
 const config = loadConfig();
@@ -28,7 +28,8 @@ const handle = createHandler(store, {
 const server = Bun.serve({
 	hostname: config.host,
 	port: config.port,
-	fetch: (req, srv) => handle(req, srv.requestIP(req)?.address ?? "unknown"),
+	fetch: (req, srv) =>
+		handle(req, clientIp(req, srv.requestIP(req)?.address ?? "unknown", config.trustedProxyHops)),
 });
 ingestor.start();
 logger.info(`Serving ${config.network} tweaks on http://${server.hostname}:${server.port}`);
