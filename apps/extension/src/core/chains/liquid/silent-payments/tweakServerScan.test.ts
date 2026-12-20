@@ -311,6 +311,40 @@ describe("Scanning a long history with a tweak server", () => {
 		}
 	});
 
+	it("skips a mempool entry whose tweak is off the curve, and still takes the list's tag", async () => {
+		const unconfirmed = buildPaymentTx(keys, 0x75);
+		const [indexed] = serverBlock(0, [unconfirmed.blockTx]).txs;
+		// x = 5 is not the x-coordinate of any point.
+		const offCurve = `02${"00".repeat(31)}05`;
+		const server: Server = {
+			requests: [],
+			mempool: [{ ...indexed!, tweak: offCurve, spends: [], hex: unconfirmed.blockTx.rawHex }],
+		};
+		install(baseChain, server, []);
+		const inner = globalThis.fetch;
+		const sentTags: Array<string | null> = [];
+		globalThis.fetch = (async (input: string, init?: RequestInit) => {
+			if (new URL(input).pathname !== "/v1/mempool") return inner(input, init);
+			sentTags.push(new Headers(init?.headers).get("If-None-Match"));
+			return Response.json(
+				{ txs: server.mempool, truncated: false },
+				{ headers: { ETag: '"list-2"' } },
+			);
+		}) as unknown as typeof fetch;
+		await rescanFromExplorer({ birthdayHeight: 1995, chain, silentPaymentAddress: address });
+		await runToEnd();
+		setSystemTime(new Date(Date.now() + 11_000));
+		try {
+			await syncFromExplorer({ chain, recipientKeys: keys, silentPaymentAddress: address });
+		} finally {
+			setSystemTime();
+		}
+
+		expect(sentTags).toEqual([null, '"list-2"']);
+		const tracked = await getTrackedSilentPaymentUtxos();
+		expect(tracked.some((u) => u.txid === unconfirmed.validTx.txid)).toBe(false);
+	});
+
 	it("reads the mempool from the explorer when the server has none", async () => {
 		const server: Server = { requests: [] };
 		const explorer: string[] = [];

@@ -10,6 +10,7 @@ import {
 	type SpTransaction,
 	zeroizeBuffer,
 } from "@humid/sp-core";
+import { secp256k1 } from "@noble/curves/secp256k1.js";
 import { numberToBytesBE } from "@noble/curves/utils.js";
 import { hmac } from "@noble/hashes/hmac.js";
 import { sha256 } from "@noble/hashes/sha2.js";
@@ -1380,6 +1381,15 @@ async function scanMempoolFromExplorer({
 	return detected;
 }
 
+function onCurve(pointHex: string): boolean {
+	try {
+		secp256k1.Point.fromHex(pointHex);
+		return true;
+	} catch {
+		return false;
+	}
+}
+
 /**
  * The mempool from the tweak server: every unconfirmed transaction with a Taproot output or spend,
  * each with its serialization, so no request names the transaction that pays the account. A
@@ -1445,9 +1455,9 @@ async function scanMempoolFromTweakServer({
 		} catch {
 			// Handled below with a txid mismatch.
 		}
-		// Unparsable or not the listed txid: the server's fault, and the block scan finds the
-		// transaction once mined.
-		if (!tx || tx.txid !== entry.txid) {
+		// Unparsable, not the listed txid or a tweak off the curve: the server's fault, and the block
+		// scan finds the transaction once mined.
+		if (!tx || tx.txid !== entry.txid || (entry.tweak !== null && !onCurve(entry.tweak))) {
 			seen.add(entry.txid);
 			continue;
 		}
