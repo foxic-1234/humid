@@ -92,6 +92,7 @@ Only ciphertext reaches the database: `scan_priv_enc` and a wrapped per-account 
 
 - `GET /v1/info` (unauthenticated) returns the network, the indexed tip and `syncState` (`idle`, `syncing`, `synced`, `error`). The compose health check polls it.
 - Compare `tipHeight` with `elementsd`'s `getblockcount`: a growing gap means the ingestor is stuck; `syncState: "error"` means the last sync step failed (see the logs).
+- `GET /v1/accounts/{id}/events` answers `503 NODE_UNAVAILABLE` while `elementsd` does not give an event's transaction (logged as "Events: elementsd did not give a transaction"); wallets retry. `elementsd` needs `-txindex=1`: without it, mined transactions are missing and wallets discard their events.
 - Logs go through a sanitizing logger that strips key material.
 
 ---
@@ -112,4 +113,4 @@ Only ciphertext reaches the database: `scan_priv_enc` and a wrapped per-account 
 
 ### Mempool
 
-Mempool transactions are matched against accounts: a payment is reported as `found` with no block height, then as `confirmed` once mined. A payment that leaves the mempool without being mined is deleted and reported as `dropped`. Known gap: spends are tracked from blocks only.
+Mempool transactions are matched against accounts: a payment is reported as `found` with no block height, then as `confirmed` once mined. A payment that leaves the mempool without being mined is deleted and reported as `dropped`. A mempool transaction that spends a tracked output is reported as `spent` with no block height, once per transaction, and again with its block once mined; the output stays unspent in the database until then.
