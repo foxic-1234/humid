@@ -42,7 +42,7 @@ async function exerciseSigning() {
 	const require = createRequire(import.meta.url);
 	const liquidjs = require(
 		require.resolve("liquidjs-lib", {
-			paths: [new URL("apps/web/", root).pathname],
+			paths: [fileURLToPath(new URL("apps/web/", root))],
 		}),
 	);
 	const resources: { free(): void }[] = [];
