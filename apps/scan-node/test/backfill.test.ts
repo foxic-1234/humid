@@ -364,6 +364,22 @@ describe("Backfill Worker", () => {
 		const accountAfterFailure = db.getAccount(accountId);
 		expect(accountAfterFailure?.backfillHeight).toBe(100);
 
+		// Another account goes on although the first one cannot: its own history holds no such block.
+		const otherId = "c4".repeat(32);
+		const other = await encryptAccountScanPriv(recipient.scanPriv, kms, otherId);
+		db.upsertAccount({
+			...accountAfterFailure!,
+			accountId: otherId,
+			backfillHeight: 50,
+			birthdayHeight: 50,
+			dekId: other.compositeDekId,
+			scanPrivEnc: other.scanPrivEnc,
+		});
+		const smallSteps = new BackfillWorker(db, kms, rpc, { blockBatchSize: 20 });
+		await expect(smallSteps.processBackfillStep()).rejects.toThrow("Backfill aborted");
+		expect(db.getAccount(accountId)?.backfillHeight).toBe(100);
+		expect(db.getAccount(otherId)?.backfillHeight).toBe(70);
+
 		// Now add the transaction to RPC (e.g. after indexing or RPC recovery)
 		const { tx } = makeSpTransactionToRecipient(
 			"unindexed_tx_110",

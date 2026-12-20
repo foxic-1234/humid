@@ -102,6 +102,8 @@ export class BackfillWorker {
 		}
 
 		let accountsProcessed = 0;
+		// One account's failure must not hold up the others; it is thrown once they had their turn.
+		let failure: { error: unknown } | undefined;
 
 		for (const account of candidates) {
 			const fromHeight = account.backfillHeight;
@@ -255,6 +257,9 @@ export class BackfillWorker {
 							}
 						}
 					}
+				} catch (error) {
+					failure ??= { error };
+					continue;
 				} finally {
 					b_scan.fill(0); // Zeroize decrypted private key
 				}
@@ -270,6 +275,7 @@ export class BackfillWorker {
 			accountsProcessed++;
 		}
 
+		if (failure) throw failure.error;
 		return accountsProcessed;
 	}
 
