@@ -83,7 +83,7 @@ export const DEFAULT_LOOKBACK_BLOCKS = 10;
 /**
  * A restored wallet may have received Silent Payments long before this install: its first scan
  * starts a day (Liquid: 1 block a minute) before its earliest LWK transaction, or 30 days back
- * when it has none.
+ * when it has none. With a server it searches the whole history instead (`defaultBirthdayHeight`).
  */
 export const RESTORED_MARGIN_BLOCKS = 24 * 60;
 export const RESTORED_LOOKBACK_BLOCKS = 30 * 24 * 60;
