@@ -114,5 +114,6 @@ docker compose up -d
 | `elementsd runs chain …, refusing` или `not testnet`   | Сервер смотрит на ноду другой сети. Со штатным `docker-compose.yml` так не бывает: верните изменённый `ELEMENTSD_RPC_URL`.  |
 | Кошелёк пишет, что на ноде нет блоков ниже некоторого  | История кошелька началась раньше стартового блока сервера. Постройте индекс заново с более раннего блока.                   |
 | Нода не растёт                                         | `docker compose logs --tail 50 elementsd-testnet`; чаще всего кончилось место на диске.                                     |
+| В логах `Peer=… is stalling block download`            | Так бывает на участках с полными блоками (в testnet — около блока 548 800). Нода меняет узлы и через несколько минут проходит их сама. |
 
 Подробности протокола scan-ноды — в `docs/scan-node-protocol.md`, эксплуатации — в `docs/scan-node-operations.md`, о том, чему кошелёк доверяет, — в `docs/wallet-scanner-security.md`.
