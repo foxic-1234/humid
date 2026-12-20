@@ -114,6 +114,16 @@ docker compose up -d
 | `elementsd runs chain …, refusing` или `not testnet`   | Сервер смотрит на ноду другой сети. Со штатным `docker-compose.yml` так не бывает: верните изменённый `ELEMENTSD_RPC_URL`.  |
 | Кошелёк пишет, что на ноде нет блоков ниже некоторого  | История кошелька началась раньше стартового блока сервера. Постройте индекс заново с более раннего блока.                   |
 | Нода не растёт                                         | `docker compose logs --tail 50 elementsd-testnet`; чаще всего кончилось место на диске.                                     |
-| В логах `Peer=… is stalling block download`            | Так бывает на участках с полными блоками (в testnet — около блока 548 800). Нода меняет узлы и через несколько минут проходит их сама. |
+| Нода стоит, в логах подряд `is stalling block download` | Несколько блоков подряд заполнены целиком, и нода отключает всех, кто не отдал блок за 2 секунды (в testnet — около блоков 548 800 и 551 770). См. «Нода застряла» ниже. |
+
+### Нода застряла
+
+Пусть нода качает с одного узла: единственный узел она за медлительность не отключает. Выберите узел с самым маленьким `pingtime` и свежим `synced_headers`:
+
+```bash
+docker compose exec elementsd-testnet elements-cli -datadir=/data -conf=/data/rpc.conf getpeerinfo
+```
+
+Впишите его `addr` в `.env`, например `TESTNET_CONNECT=132.226.223.49:8080`, и выполните `docker compose up -d`. Когда нода пройдёт этот участок, очистите строку и повторите `docker compose up -d`: с несколькими узлами быстрее.
 
 Подробности протокола scan-ноды — в `docs/scan-node-protocol.md`, эксплуатации — в `docs/scan-node-operations.md`, о том, чему кошелёк доверяет, — в `docs/wallet-scanner-security.md`.

@@ -24,4 +24,9 @@ rpcport=7041
 # The port is published nowhere: only the compose network reaches it.
 rpcallowip=0.0.0.0/0
 CONF
+# Elements drops a peer that takes over two seconds for a block the others wait for; on a stretch of
+# full blocks that can be every peer. A single one is never dropped for it.
+if [ -n "${ELEMENTS_CONNECT:-}" ]; then
+	set -- -connect="$ELEMENTS_CONNECT" "$@"
+fi
 exec elementsd -datadir=/data -conf="$conf" "$@"

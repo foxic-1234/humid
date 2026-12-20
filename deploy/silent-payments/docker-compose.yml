@@ -48,6 +48,7 @@ services:
     environment:
       <<: *elementsd-env
       ELEMENTS_CHAIN: liquidtestnet
+      ELEMENTS_CONNECT: ${TESTNET_CONNECT:-}
     volumes: [elementsd-testnet:/data]
 
   tweak-server-testnet:
@@ -81,6 +82,7 @@ services:
     environment:
       <<: *elementsd-env
       ELEMENTS_CHAIN: liquidv1
+      ELEMENTS_CONNECT: ${MAINNET_CONNECT:-}
     volumes: [elementsd-mainnet:/data]
 
   tweak-server-mainnet:
