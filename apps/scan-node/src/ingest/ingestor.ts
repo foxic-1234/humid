@@ -43,6 +43,8 @@ export class ChainIngestor {
 	private shouldSyncMempool: boolean;
 	// Mempool txids already fetched, so a transaction is fetched once while it stays in the mempool
 	private seenMempoolTxids = new Set<string>();
+	// Mempool txids whose spends were reported: a transaction retried later must not report them again
+	private mempoolSpendsReported = new Set<string>();
 	private network?: string;
 	private chainChecked = false;
 	private isRunning = false;
@@ -244,6 +246,9 @@ export class ChainIngestor {
 		for (const txid of this.seenMempoolTxids) {
 			if (!mempool.has(txid)) this.seenMempoolTxids.delete(txid);
 		}
+		for (const txid of this.mempoolSpendsReported) {
+			if (!mempool.has(txid)) this.mempoolSpendsReported.delete(txid);
+		}
 
 		const parentCache = new Map<string, ElementsRpcTx | string>();
 		for (const txid of mempool) {
@@ -251,7 +256,10 @@ export class ChainIngestor {
 			try {
 				const rawTx = await this.rpcClient.getRawTransaction(txid, true);
 				if (typeof rawTx === "object" && rawTx !== null) {
-					this.spendTracker?.processMempoolSpends(rawTx as ElementsRpcTx);
+					if (this.spendTracker && !this.mempoolSpendsReported.has(txid)) {
+						this.spendTracker.processMempoolSpends(rawTx as ElementsRpcTx);
+						this.mempoolSpendsReported.add(txid);
+					}
 					await resolveTxPrevouts(rawTx as ElementsRpcTx, this.rpcClient, parentCache);
 					const tweakRecord = this.mempoolCache.addMempoolTx(rawTx as ElementsRpcTx);
 					if (tweakRecord && this.matcher) {

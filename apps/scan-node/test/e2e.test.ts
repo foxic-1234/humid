@@ -428,6 +428,27 @@ describe("Scan Node Service Regtest E2E Integration", () => {
 			expect(eventTypes()).toEqual(["found", "confirmed"]);
 		});
 
+		it("reports a mempool spend once while its transaction is retried", async () => {
+			await seedMempoolPayment();
+			const spendTxid = "33".repeat(32);
+			rpcClient.addMempoolTx(spendTxid, {
+				txid: spendTxid,
+				vin: [{ txid, vout: 0 }],
+				vout: [{ n: 0, scriptPubKey: { hex: `5120${"44".repeat(32)}` } }],
+			} as never);
+			// The rest of the transaction's processing keeps failing, so it is fetched again each sync.
+			const addTx = mempoolCache.addMempoolTx.bind(mempoolCache);
+			mempoolCache.addMempoolTx = (tx) => {
+				if (tx.txid === spendTxid) throw new Error("tweak failed");
+				return addTx(tx);
+			};
+
+			await ingestor.syncMempool();
+			await ingestor.syncMempool();
+
+			expect(eventTypes()).toEqual(["found", "spent"]);
+		});
+
 		it("matches a dropped payment again when it is re-broadcast", async () => {
 			const { rpcTx } = await seedMempoolPayment();
 			rpcClient.evictTransaction(txid);
