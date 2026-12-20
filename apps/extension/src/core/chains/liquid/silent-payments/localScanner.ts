@@ -69,6 +69,7 @@ import {
 } from "./store";
 import {
 	fetchTweakServerBlocks,
+	fetchTweakServerMempool,
 	fetchTweakServerInfo,
 	type TweakServerBlock,
 	tweakServerServes,
@@ -131,6 +132,8 @@ const SCAN_WINDOW_BLOCKS = 50;
 const BLOCK_FETCH_TIMEOUT_MS = 15_000;
 /** Liquid mines a block a minute: checking the mempool more often adds requests, not payments. */
 const MEMPOOL_SCAN_THROTTLE_MS = 60_000;
+/** A tweak server's whole mempool is one request, not two per transaction. */
+const TWEAK_SERVER_MEMPOOL_THROTTLE_MS = 10_000;
 /** New mempool transactions checked per run; Liquid's mempool usually holds a handful. */
 const MAX_MEMPOOL_TXS_PER_RUN = 50;
 /**
@@ -293,6 +296,7 @@ export function resetLocalScannerForTesting(): void {
 	persistedScanRates = {};
 	scanRatesPersistedAt = 0;
 	tweakServerPausedUntil.clear();
+	tweakServerWithoutMempoolUntil.clear();
 	unblindOutput = unblindConfidentialOutput;
 }
 
@@ -1124,6 +1128,9 @@ function indexServerSpends(
 
 /** Tweak servers that failed, and until when a scan reads from the explorer instead. */
 const tweakServerPausedUntil = new Map<string, number>();
+/** Servers that answered 404 for `/mempool` (an older version), until they are asked again. */
+const tweakServerWithoutMempoolUntil = new Map<string, number>();
+const TWEAK_SERVER_MEMPOOL_RECHECK_MS = 60 * 60_000;
 const TWEAK_SERVER_PAUSE_MS = 15 * 60_000;
 
 /**
@@ -1363,6 +1370,89 @@ async function scanMempoolFromExplorer({
 		lastMempoolScanAt.set(throttleKey, Date.now());
 	}
 
+	return detected;
+}
+
+/**
+ * The mempool from the tweak server: every unconfirmed transaction with a Taproot output or spend,
+ * each with its serialization, so no request names the transaction that pays the account. A
+ * payment shows within seconds of its broadcast. Null when the server cannot give it: the caller
+ * then asks the explorer. A server that fails is paused, as for blocks; one without the endpoint is
+ * not asked again for an hour.
+ */
+async function scanMempoolFromTweakServer({
+	api,
+	chain,
+	explorerApi,
+	knownLabels,
+	labelMap,
+	recipientKeys,
+	silentPaymentAddress,
+	unspent,
+}: {
+	api: string;
+	chain: LiquidChainRecord;
+	explorerApi: string;
+	knownLabels: Set<number>;
+	labelMap: Map<string, { labelIndex: number; labelTweak: bigint }>;
+	recipientKeys: SilentPaymentRecipientKeys;
+	silentPaymentAddress: string;
+	unspent: WatchedOutpoints;
+}): Promise<TrackedSilentPaymentUtxo[] | null> {
+	if ((tweakServerWithoutMempoolUntil.get(api) ?? 0) > Date.now()) return null;
+	const throttleKey = buildScanKey(chain.id, silentPaymentAddress);
+	if (Date.now() - (lastMempoolScanAt.get(throttleKey) ?? 0) < TWEAK_SERVER_MEMPOOL_THROTTLE_MS) {
+		return [];
+	}
+	let mempool: Awaited<ReturnType<typeof fetchTweakServerMempool>>;
+	try {
+		mempool = await fetchTweakServerMempool(api);
+	} catch {
+		tweakServerPausedUntil.set(api, Date.now() + TWEAK_SERVER_PAUSE_MS);
+		return null;
+	}
+	if (!mempool) {
+		tweakServerWithoutMempoolUntil.set(api, Date.now() + TWEAK_SERVER_MEMPOOL_RECHECK_MS);
+		return null;
+	}
+	const { txs, truncated } = mempool;
+	lastMempoolScanAt.set(throttleKey, Date.now());
+
+	const seen = seenMempoolTxids.get(throttleKey) ?? new Set<string>();
+	seenMempoolTxids.set(throttleKey, seen);
+	if (!truncated) {
+		const listed = new Set(txs.map((t) => t.txid));
+		for (const txid of seen) {
+			if (!listed.has(txid)) seen.delete(txid);
+		}
+	}
+
+	const detected: TrackedSilentPaymentUtxo[] = [];
+	for (const entry of txs) {
+		if (seen.has(entry.txid)) continue;
+		try {
+			const tx = parseRawElementsTransaction(entry.hex);
+			seen.add(entry.txid);
+			if (tx.txid !== entry.txid) continue;
+			const matches = await scanTransaction({
+				blockTime: null,
+				chain,
+				confirmed: false,
+				explorerApi,
+				knownLabels,
+				labelMap,
+				rawHex: entry.hex,
+				recipientKeys,
+				silentPaymentAddress,
+				tweak: entry.tweak ? hexToBytes(entry.tweak) : null,
+				tx,
+				unspent,
+			});
+			detected.push(...matches.filter((m) => !m.unblindFailed));
+		} catch {
+			// Unparsable: the server's fault, and the block scan finds the transaction once mined.
+		}
+	}
 	return detected;
 }
 
@@ -1779,7 +1869,7 @@ export async function syncFromExplorer(options: {
 
 			// 4. Unconfirmed payments matter only near the tip: a catch-up skips the mempool.
 			if (tipHeight - startHeight < BLOCK_HEADERS_PER_REQUEST) {
-				const mempoolMatches = await scanMempoolFromExplorer({
+				const mempoolArgs = {
 					chain,
 					explorerApi,
 					knownLabels: ctx.knownLabels,
@@ -1787,7 +1877,13 @@ export async function syncFromExplorer(options: {
 					recipientKeys: localKeys,
 					silentPaymentAddress,
 					unspent: ctx.unspent,
-				});
+				};
+				const source = resolveScanSource(chain.settings);
+				let mempoolMatches: TrackedSilentPaymentUtxo[] | null = null;
+				if (source.mode === "tweak-server" && !tweakServerPaused(chain)) {
+					mempoolMatches = await scanMempoolFromTweakServer({ ...mempoolArgs, api: source.api });
+				}
+				mempoolMatches ??= await scanMempoolFromExplorer(mempoolArgs);
 				newlyDetectedUtxos.push(...mempoolMatches);
 			}
 

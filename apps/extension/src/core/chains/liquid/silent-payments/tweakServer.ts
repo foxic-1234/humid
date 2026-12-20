@@ -135,6 +135,59 @@ export async function fetchTweakServerBlocks(
 	return blocks as TweakServerBlock[];
 }
 
+/** An unconfirmed transaction with a Taproot output or spend, with its serialization. */
+export type TweakServerMempoolTx = {
+	txid: string;
+	/** Null when the transaction cannot pay a Silent Payment. */
+	tweak: string | null;
+	outs: Array<[number, string]>;
+	spends: Array<[string, number]>;
+	hex: string;
+};
+
+const HEX = /^(?:[0-9a-f]{2})+$/;
+
+function isMempoolTx(tx: unknown): tx is TweakServerMempoolTx {
+	const t = tx as TweakServerMempoolTx;
+	return (
+		typeof t === "object" &&
+		t !== null &&
+		typeof t.txid === "string" &&
+		HEX32.test(t.txid) &&
+		(t.tweak === null || (typeof t.tweak === "string" && TWEAK.test(t.tweak))) &&
+		Array.isArray(t.outs) &&
+		t.outs.every(
+			(o) => Array.isArray(o) && isIndex(o[0]) && typeof o[1] === "string" && HEX32.test(o[1]),
+		) &&
+		Array.isArray(t.spends) &&
+		t.spends.every(
+			(s) => Array.isArray(s) && typeof s[0] === "string" && HEX32.test(s[0]) && isIndex(s[1]),
+		) &&
+		typeof t.hex === "string" &&
+		HEX.test(t.hex)
+	);
+}
+
+/**
+ * The server's mempool: unconfirmed transactions with a Taproot output or spend; null from a server
+ * without the endpoint (404). Each one's txid is checked against its serialization by the caller,
+ * which scans the serialization, not `outs`.
+ */
+export async function fetchTweakServerMempool(
+	api: string,
+): Promise<{ txs: TweakServerMempoolTx[]; truncated: boolean } | null> {
+	const url = `${api}/mempool`;
+	const res = await fetchWithTimeout(url, { credentials: "omit" }, TWEAK_SERVER_TIMEOUT_MS);
+	if (res.status === 404) return null;
+	if (!res.ok) throw new Error(`Tweak server returned status ${res.status} for ${url}`);
+	const body = (await res.json()) as { txs?: unknown; truncated?: unknown } | null;
+	if (!body || !Array.isArray(body.txs) || typeof body.truncated !== "boolean") {
+		throw new Error("Tweak server sent an invalid /mempool answer");
+	}
+	if (!body.txs.every(isMempoolTx)) throw new Error("Tweak server sent an invalid mempool entry");
+	return { txs: body.txs, truncated: body.truncated };
+}
+
 /** The network name a tweak server reports for the chain's network. */
 export function tweakServerServes(
 	info: TweakServerInfo,

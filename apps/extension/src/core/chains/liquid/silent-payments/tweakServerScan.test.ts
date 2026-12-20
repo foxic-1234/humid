@@ -37,7 +37,7 @@ import {
 	spendOf,
 } from "./localScannerTestChain";
 import { useMemorySpStore } from "./storeTestStorage";
-import type { TweakServerBlock } from "./tweakServer";
+import type { TweakServerBlock, TweakServerMempoolTx } from "./tweakServer";
 
 mock.module("../adapters/lwk/loadLwkWasm", () => ({ loadLwkWasm: async () => lwk }));
 
@@ -128,6 +128,8 @@ describe("Scanning a long history with a tweak server", () => {
 		/** Answer a blocks request before the honest server does. */
 		override?: (from: number, to: number) => Response | undefined;
 		down?: boolean;
+		/** What `/v1/mempool` serves; without it the server answers 404, as an older one does. */
+		mempool?: TweakServerMempoolTx[];
 	};
 	function install(txsByHeight: Record<number, BlockTx[]>, server: Server, explorer: string[]) {
 		globalThis.fetch = fakeExplorer(
@@ -143,6 +145,9 @@ describe("Scanning a long history with a tweak server", () => {
 						startHeight: server.low ?? 0,
 						tip: { height: TIP, hash: blockHash(TIP) },
 					});
+				}
+				if (path === "/v1/mempool" && server.mempool) {
+					return Response.json({ txs: server.mempool, truncated: false });
 				}
 				const range = /^\/v1\/blocks\/(\d+)\/(\d+)$/.exec(path);
 				if (!range) return new Response("Not found", { status: 404 });
@@ -233,6 +238,41 @@ describe("Scanning a long history with a tweak server", () => {
 		await runToEnd();
 		expect(listed(explorer)).toBeGreaterThan(0);
 		expect(await getUnspentSilentPaymentUtxos(chain.id, address)).toHaveLength(1);
+	});
+
+	it("shows an unconfirmed payment from the server's mempool, without asking the explorer", async () => {
+		const unconfirmed = buildPaymentTx(keys, 0x73);
+		const [indexed] = serverBlock(0, [unconfirmed.blockTx]).txs;
+		const server: Server = {
+			requests: [],
+			mempool: [{ ...indexed!, spends: [], hex: unconfirmed.blockTx.rawHex }],
+		};
+		const explorer: string[] = [];
+		install(baseChain, server, explorer);
+		await rescanFromExplorer({ birthdayHeight: 1995, chain, silentPaymentAddress: address });
+
+		await runToEnd();
+
+		const tracked = await getTrackedSilentPaymentUtxos(chain.id, address);
+		const payment = tracked.find((u) => u.txid === unconfirmed.validTx.txid);
+		expect(payment).toMatchObject({ confirmed: false, amountSats: PAYMENT_SATS.toString() });
+		expect(server.requests).toContain("/v1/mempool");
+		const fromExplorer = explorer.filter((p) => !p.startsWith("/v1/"));
+		expect(fromExplorer.filter((p) => p.includes("/mempool") || p.includes("/tx/"))).toEqual([]);
+	});
+
+	it("reads the mempool from the explorer when the server has none", async () => {
+		const server: Server = { requests: [] };
+		const explorer: string[] = [];
+		install(baseChain, server, explorer);
+		await rescanFromExplorer({ birthdayHeight: 1995, chain, silentPaymentAddress: address });
+
+		await runToEnd();
+
+		expect(server.requests).toContain("/v1/mempool");
+		expect(explorer.some((p) => p.endsWith("/mempool/txids"))).toBe(true);
+		// An older server, not a broken one: its blocks are still used.
+		expect(tweakServerPaused(chain)).toBe(false);
 	});
 
 	it("fetches as many raw blocks for a window that pays the wallet as for one that does not", async () => {
@@ -331,8 +371,8 @@ describe("Scanning a long history with a tweak server", () => {
 
 		const found = await getUnspentSilentPaymentUtxos(chain.id, address);
 		expect(found).toHaveLength(2);
-		// Asked once, then left alone for a while.
-		expect(server.requests).toEqual(["/v1/info"]);
+		// Asked once (for the mempool, near the tip first), then left alone for a while.
+		expect(server.requests).toEqual(["/v1/mempool"]);
 	});
 
 	it("goes on from the explorer when the server sends malformed blocks", async () => {
