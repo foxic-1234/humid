@@ -388,6 +388,41 @@ describe("MempoolIndex", () => {
 		expect(await res.json()).toEqual({ txs: [], truncated: false });
 		store.close();
 	});
+
+	test("/v1/mempool answers 304 while the list is the one the client has", async () => {
+		const rpc = new MockElementsRpc();
+		const store = new BlockStore(":memory:");
+		const index = new MempoolIndex(rpc);
+		const handle = createHandler(store, { network: "testnet", requestsPerMinute: 0 }, index);
+		const get = (etag?: string) =>
+			handle(
+				new Request("http://server/v1/mempool", etag ? { headers: { "If-None-Match": etag } } : {}),
+				"1.2.3.4",
+			);
+		await index.syncStep();
+		const etag = get().headers.get("ETag")!;
+		expect(etag).toMatch(/^"[0-9a-f]+-\d+"$/);
+
+		await index.syncStep();
+		const unchanged = get(etag);
+		expect(unchanged.status).toBe(304);
+		expect(unchanged.headers.get("ETag")).toBe(etag);
+		expect(await unchanged.text()).toBe("");
+
+		const { tx } = paymentTx(15);
+		rpc.mined = [parentOf(15)];
+		rpc.mempool = [tx];
+		await index.syncStep();
+		const changed = get(etag);
+		expect(changed.status).toBe(200);
+		expect(changed.headers.get("ETag")).not.toBe(etag);
+		expect(((await changed.json()) as { txs: MempoolTx[] }).txs).toHaveLength(1);
+		// Another process's tags never match, even at the same version.
+		const restarted = new MempoolIndex(rpc);
+		await restarted.syncStep();
+		expect(restarted.etag()).not.toBe(index.etag());
+		store.close();
+	});
 });
 
 describe("clientIp", () => {

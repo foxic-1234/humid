@@ -214,6 +214,8 @@ const catchUpWakers = new Map<string, () => void>();
 const lastMempoolScanAt = new Map<string, number>();
 /** Mempool txids already checked, per account; pruned to what is still in the mempool. */
 const seenMempoolTxids = new Map<string, Set<string>>();
+/** Per account: the tweak server's tag of a mempool list every entry of which has been scanned. */
+const scannedMempoolEtags = new Map<string, string>();
 /** Bumped by every rescan: a run started under an older generation must not move the cursor. */
 const scanGenerations = new Map<string, number>();
 /**
@@ -288,6 +290,7 @@ let unblindOutput = unblindConfidentialOutput;
 export function resetLocalScannerForTesting(): void {
 	lastMempoolScanAt.clear();
 	seenMempoolTxids.clear();
+	scannedMempoolEtags.clear();
 	scanGenerations.clear();
 	rescanResets.clear();
 	scanSources.clear();
@@ -1410,7 +1413,7 @@ async function scanMempoolFromTweakServer({
 	}
 	let mempool: Awaited<ReturnType<typeof fetchTweakServerMempool>>;
 	try {
-		mempool = await fetchTweakServerMempool(api);
+		mempool = await fetchTweakServerMempool(api, scannedMempoolEtags.get(throttleKey));
 	} catch {
 		tweakServerPausedUntil.set(api, Date.now() + TWEAK_SERVER_PAUSE_MS);
 		return null;
@@ -1419,8 +1422,10 @@ async function scanMempoolFromTweakServer({
 		tweakServerWithoutMempoolUntil.set(api, Date.now() + TWEAK_SERVER_MEMPOOL_RECHECK_MS);
 		return null;
 	}
-	const { txs, truncated } = mempool;
 	lastMempoolScanAt.set(throttleKey, Date.now());
+	if ("notModified" in mempool) return [];
+	const { etag, txs, truncated } = mempool;
+	scannedMempoolEtags.delete(throttleKey);
 
 	const seen = seenMempoolTxids.get(throttleKey) ?? new Set<string>();
 	seenMempoolTxids.set(throttleKey, seen);
@@ -1467,6 +1472,8 @@ async function scanMempoolFromTweakServer({
 			// Transient: not marked seen, so the next run retries it.
 		}
 	}
+	// Only a list scanned to the end may be skipped while it stays the same.
+	if (etag && txs.every((t) => seen.has(t.txid))) scannedMempoolEtags.set(throttleKey, etag);
 	return detected;
 }
 

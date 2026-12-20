@@ -59,6 +59,8 @@ const CORS_HEADERS = {
 	// Public chain data, no credentials: any origin (the wallet runs as an extension) may read it.
 	"Access-Control-Allow-Origin": "*",
 	"Access-Control-Allow-Methods": "GET, OPTIONS",
+	"Access-Control-Allow-Headers": "If-None-Match",
+	"Access-Control-Expose-Headers": "ETag",
 };
 
 function json(body: unknown, status = 200, headers: Record<string, string> = {}): Response {
@@ -73,12 +75,13 @@ function json(body: unknown, status = 200, headers: Record<string, string> = {})
  * - `GET /v1/info`: `{ network, startHeight, tip: { height, hash } | null }`;
  * - `GET /v1/blocks/:from/:to`: `{ blocks: IndexedBlock[] }` for blocks `from..to`, in height order;
  * - `GET /v1/mempool`: `{ txs: MempoolTx[], truncated }`, the unconfirmed transactions with a
- *   Taproot output or spend; `truncated` when some are left out. 503 until the mempool is indexed.
+ *   Taproot output or spend; `truncated` when some are left out. 503 until the mempool is indexed;
+ *   304 when `If-None-Match` names the current `ETag`.
  */
 export function createHandler(
 	store: BlockStore,
 	options: ServerOptions,
-	mempool?: Pick<MempoolIndex, "json">,
+	mempool?: Pick<MempoolIndex, "json" | "etag">,
 ) {
 	const limiter = new RateLimiter(options.requestsPerMinute);
 
@@ -99,8 +102,18 @@ export function createHandler(
 
 		if (path === "/v1/mempool") {
 			const body = mempool?.json();
-			if (!body) return json({ error: "Mempool not indexed" }, 503, { "Retry-After": "10" });
-			return json(body, 200, { "Cache-Control": "no-store" });
+			const etag = mempool?.etag();
+			if (!body || !etag) {
+				return json({ error: "Mempool not indexed" }, 503, { "Retry-After": "10" });
+			}
+			// Polled every few seconds: an unchanged list costs no download.
+			if (req.headers.get("If-None-Match") === etag) {
+				return new Response(null, {
+					status: 304,
+					headers: { ...CORS_HEADERS, ETag: etag, "Cache-Control": "no-store" },
+				});
+			}
+			return json(body, 200, { "Cache-Control": "no-store", ETag: etag });
 		}
 
 		const range = /^\/v1\/blocks\/(\d{1,10})\/(\d{1,10})$/.exec(path);

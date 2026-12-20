@@ -168,16 +168,27 @@ function isMempoolTx(tx: unknown): tx is TweakServerMempoolTx {
 	);
 }
 
+export type TweakServerMempool =
+	| { txs: TweakServerMempoolTx[]; truncated: boolean; etag: string | null }
+	| { notModified: true };
+
 /**
  * The server's mempool: unconfirmed transactions with a Taproot output or spend; null from a server
  * without the endpoint (404). Each one's txid is checked against its serialization by the caller,
- * which scans the serialization, not `outs`.
+ * which scans the serialization, not `outs`. With the `etag` of the list the caller has, an
+ * unchanged list is not downloaded again (`notModified`).
  */
 export async function fetchTweakServerMempool(
 	api: string,
-): Promise<{ txs: TweakServerMempoolTx[]; truncated: boolean } | null> {
+	etag?: string,
+): Promise<TweakServerMempool | null> {
 	const url = `${api}/mempool`;
-	const res = await fetchWithTimeout(url, { credentials: "omit" }, TWEAK_SERVER_TIMEOUT_MS);
+	const res = await fetchWithTimeout(
+		url,
+		{ credentials: "omit", ...(etag ? { headers: { "If-None-Match": etag } } : {}) },
+		TWEAK_SERVER_TIMEOUT_MS,
+	);
+	if (res.status === 304 && etag) return { notModified: true };
 	if (res.status === 404) return null;
 	if (!res.ok) throw new Error(`Tweak server returned status ${res.status} for ${url}`);
 	const body = (await res.json()) as { txs?: unknown; truncated?: unknown } | null;
@@ -185,7 +196,7 @@ export async function fetchTweakServerMempool(
 		throw new Error("Tweak server sent an invalid /mempool answer");
 	}
 	if (!body.txs.every(isMempoolTx)) throw new Error("Tweak server sent an invalid mempool entry");
-	return { txs: body.txs, truncated: body.truncated };
+	return { txs: body.txs, truncated: body.truncated, etag: res.headers.get("ETag") };
 }
 
 /** The network name a tweak server reports for the chain's network. */

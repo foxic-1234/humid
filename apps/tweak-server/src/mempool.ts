@@ -1,3 +1,5 @@
+import { randomBytes } from "node:crypto";
+
 import { indexTransaction } from "./blockIndex";
 import type { ElementsRpcClient } from "./elements/rpcClient";
 import type { ElementsRpcTx } from "./elements/types";
@@ -48,6 +50,9 @@ export class MempoolIndex {
 	private body = '{"txs":[],"truncated":false}';
 	/** Whether some listed transaction was not fetched at the last rebuild. */
 	private incomplete = false;
+	/** Names this process's answers, so a version from before a restart never matches. */
+	private readonly instance = randomBytes(6).toString("hex");
+	private version = 0;
 	/** Whether a step has run since the last failure: before that the answer would be stale. */
 	ready = false;
 
@@ -59,6 +64,11 @@ export class MempoolIndex {
 	/** The JSON `GET /v1/mempool` answers with; null until the first step succeeds. */
 	json(): string | null {
 		return this.ready ? this.body : null;
+	}
+
+	/** The answer's entity tag: it changes whenever the answer does. Null until the first step. */
+	etag(): string | null {
+		return this.ready ? `"${this.instance}-${this.version}"` : null;
 	}
 
 	/** Bring the index up to elementsd's mempool; returns how many transactions it fetched. */
@@ -119,6 +129,7 @@ export class MempoolIndex {
 		}
 		this.body = `{"txs":[${served.join(",")}],"truncated":${truncated}}`;
 		this.incomplete = incomplete;
+		this.version++;
 	}
 
 	private async index(

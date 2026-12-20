@@ -1,4 +1,14 @@
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, mock } from "bun:test";
+import {
+	afterAll,
+	afterEach,
+	beforeAll,
+	beforeEach,
+	describe,
+	expect,
+	it,
+	mock,
+	setSystemTime,
+} from "bun:test";
 
 import { computeTxTweak, type SpTransaction } from "@humid/sp-core";
 import { bytesToHex } from "@noble/hashes/utils.js";
@@ -259,6 +269,41 @@ describe("Scanning a long history with a tweak server", () => {
 		expect(server.requests).toContain("/v1/mempool");
 		const fromExplorer = explorer.filter((p) => !p.startsWith("/v1/"));
 		expect(fromExplorer.filter((p) => p.includes("/mempool") || p.includes("/tx/"))).toEqual([]);
+	});
+
+	it("does not download an unchanged mempool list again", async () => {
+		const unconfirmed = buildPaymentTx(keys, 0x74);
+		const [indexed] = serverBlock(0, [unconfirmed.blockTx]).txs;
+		const server: Server = {
+			requests: [],
+			mempool: [{ ...indexed!, spends: [], hex: unconfirmed.blockTx.rawHex }],
+		};
+		install(baseChain, server, []);
+		const inner = globalThis.fetch;
+		const sentTags: Array<string | null> = [];
+		globalThis.fetch = (async (input: string, init?: RequestInit) => {
+			if (new URL(input).pathname !== "/v1/mempool") return inner(input, init);
+			const tag = new Headers(init?.headers).get("If-None-Match");
+			sentTags.push(tag);
+			if (tag === '"list-1"') return new Response(null, { status: 304 });
+			return Response.json(
+				{ txs: server.mempool, truncated: false },
+				{ headers: { ETag: '"list-1"' } },
+			);
+		}) as unknown as typeof fetch;
+		await rescanFromExplorer({ birthdayHeight: 1995, chain, silentPaymentAddress: address });
+		await runToEnd();
+
+		setSystemTime(new Date(Date.now() + 11_000));
+		try {
+			await syncFromExplorer({ chain, recipientKeys: keys, silentPaymentAddress: address });
+		} finally {
+			setSystemTime();
+		}
+
+		expect(sentTags).toEqual([null, '"list-1"']);
+		const tracked = await getTrackedSilentPaymentUtxos();
+		expect(tracked.some((u) => u.txid === unconfirmed.validTx.txid)).toBe(true);
 	});
 
 	it("reads the mempool from the explorer when the server has none", async () => {
