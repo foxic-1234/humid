@@ -2,10 +2,16 @@
 # COMPOSE_PROFILES in .env picks what runs: testnet, mainnet, proxy. See README.md.
 name: humid-sp
 
+# elementsd logs a line per block: without a limit its first sync alone fills hundreds of megabytes.
+x-logging: &logging
+  driver: json-file
+  options: { max-size: 20m, max-file: "3" }
+
 x-elementsd: &elementsd
   build: ./elementsd
   image: humid-sp-elementsd:23.3.4
   restart: unless-stopped
+  logging: *logging
   # elementsd flushes its database on exit: a kill can force a long reindex.
   stop_grace_period: 10m
   healthcheck:
@@ -26,6 +32,7 @@ x-tweak-server: &tweak-server
     target: tweak-server
   image: humid-sp-tweak-server
   restart: unless-stopped
+  logging: *logging
 
 x-scan-node: &scan-node
   build:
@@ -34,6 +41,7 @@ x-scan-node: &scan-node
     target: scan-node
   image: humid-sp-scan-node
   restart: unless-stopped
+  logging: *logging
 
 x-service-env: &service-env
   ELEMENTSD_RPC_USER: ${ELEMENTSD_RPC_USER:-elements}
@@ -115,6 +123,7 @@ services:
     image: caddy:2-alpine
     profiles: [proxy]
     restart: unless-stopped
+    logging: *logging
     environment:
       DOMAIN: ${DOMAIN:-localhost}
     ports: ["80:80", "443:443"]

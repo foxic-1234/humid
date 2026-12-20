@@ -14,6 +14,8 @@ dbcache=${ELEMENTS_DBCACHE:-1024}
 validatepegin=0
 disablewallet=1
 printtoconsole=1
+# The same log in a file would grow without a limit; Docker keeps the last of it.
+nodebuglogfile=1
 rpcuser=$ELEMENTSD_RPC_USER
 rpcpassword=$ELEMENTSD_RPC_PASS
 rpcthreads=16
