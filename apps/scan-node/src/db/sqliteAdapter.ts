@@ -303,6 +303,20 @@ export class SqliteAdapter implements DatabaseAdapter {
 		return rows.map(toAccountRecord);
 	}
 
+	replaceAccountDekIds(updates: Array<{ accountId: string; from: string; to: string }>): number {
+		const stmt = this.db.prepare(
+			`UPDATE accounts SET dek_id = $to WHERE account_id = $accountId AND dek_id = $from`,
+		);
+		const tx = this.db.transaction(() => {
+			let changed = 0;
+			for (const { accountId, from, to } of updates) {
+				changed += stmt.run({ $accountId: accountId, $from: from, $to: to }).changes;
+			}
+			return changed;
+		});
+		return tx();
+	}
+
 	getBackfillCandidates(targetHeight: number, limit = 50): AccountRecord[] {
 		const stmt = this.db.prepare(`
 			SELECT ${ACCOUNT_COLUMNS}

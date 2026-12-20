@@ -13,6 +13,7 @@
 	"scripts": {
 		"start": "bun run src/index.ts",
 		"dev": "bun --watch src/index.ts",
+		"rotate-master-key": "bun run src/tools/rotateMasterKey.ts",
 		"test": "bun test",
 		"typecheck": "tsc --noEmit"
 	},

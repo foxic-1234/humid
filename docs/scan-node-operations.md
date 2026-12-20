@@ -76,9 +76,9 @@ Only ciphertext reaches the database: `scan_priv_enc` and a wrapped per-account 
 
 ## 3. Key Management
 
-- Each account's `b_scan` is encrypted with its own data key (DEK). The DEK is wrapped by a key derived from `KMS_LOCAL_MASTER_KEY`, with the account ID as associated data.
+- Each account's `b_scan` is encrypted with its own data key (DEK), with the account ID as associated data. The DEK is wrapped with `KMS_LOCAL_MASTER_KEY` (AES-256-GCM).
 - Store `KMS_LOCAL_MASTER_KEY` as a secret (`deploy/silent-payments/init.sh` generates one per network into `.env`). Losing it makes every stored scan key unreadable: client wallets then re-register on their next sync and the node backfills them again from their birthday.
-- There is no rotation tool yet. Rotating the master key means re-wrapping every DEK, which needs a migration script.
+- To rotate the master key, stop the node and run `bun run rotate-master-key` in `apps/scan-node` (in the image: `bun apps/scan-node/src/tools/rotateMasterKey.ts`) with `DB_PATH`, the current `KMS_LOCAL_MASTER_KEY` and the new one in `NEW_KMS_LOCAL_MASTER_KEY`. It re-wraps every DEK in one transaction and never decrypts a scan key. Nothing is written unless every account opens with the current key (or already with the new one, so an interrupted run can be repeated). An account registered while the tool runs keeps the old key, and the tool exits with an error; run it again with the node stopped. Then start the node with the new key. Backups taken before the rotation still open with the old key.
 
 ---
 

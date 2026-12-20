@@ -95,6 +95,21 @@ docker compose logs -f --tail 50 tweak-server-testnet scan-node-testnet
 
 **Резервная копия.** Сохраните `.env` отдельно от сервера. Ключи `*_KMS_MASTER_KEY` шифруют ключи кошельков в базе scan-ноды: без них база бесполезна, а кошелькам придётся регистрироваться заново. Блоки и индексы копировать незачем, они восстанавливаются сами.
 
+**Смена мастер-ключа scan-ноды** (например, если `.env` мог утечь). Инструмент перешифровывает ключи данных аккаунтов новым ключом одной транзакцией; ключи кошельков при этом не расшифровываются. Новый ключ сначала записывается в `.env` комментарием, чтобы не потерялся при обрыве сессии:
+
+```bash
+NEW_KEY=$(openssl rand -hex 32)
+echo "#ROTATING_TESTNET_KMS_MASTER_KEY=$NEW_KEY" >> .env
+docker compose stop scan-node-testnet
+docker compose run --rm --no-deps -e NEW_KMS_LOCAL_MASTER_KEY="$NEW_KEY" scan-node-testnet \
+  bun apps/scan-node/src/tools/rotateMasterKey.ts \
+  && sed -i -e "s/^TESTNET_KMS_MASTER_KEY=.*/TESTNET_KMS_MASTER_KEY=$NEW_KEY/" \
+            -e "/^#ROTATING_TESTNET_KMS_MASTER_KEY=/d" .env
+docker compose up -d scan-node-testnet
+```
+
+Для mainnet — то же с `MAINNET_` и `scan-node-mainnet`. Если инструмент завершился ошибкой, в базе ничего не изменилось, а `.env` остаётся со старым ключом; повторный запуск с тем же `NEW_KEY` безопасен. Старые резервные копии базы по-прежнему открываются старым ключом: если он утёк, удалите и их.
+
 **Начать с более раннего блока.** Индекс растёт только вверх, поэтому его надо построить заново:
 
 ```bash

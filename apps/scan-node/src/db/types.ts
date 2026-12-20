@@ -90,6 +90,11 @@ export interface DatabaseAdapter {
 	updateAccount(accountId: string, updates: Partial<AccountRecord>): void;
 	deleteAccount(accountId: string): boolean;
 	getAllAccounts(): AccountRecord[];
+	/**
+	 * Replace wrapped data keys in one transaction. A row changes only while it still holds `from`;
+	 * returns how many rows changed.
+	 */
+	replaceAccountDekIds(updates: Array<{ accountId: string; from: string; to: string }>): number;
 	getBackfillCandidates(targetHeight: number, limit?: number): AccountRecord[];
 
 	// Events
