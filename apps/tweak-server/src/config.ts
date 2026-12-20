@@ -15,6 +15,8 @@ export type TweakServerConfig = {
 	batchSize: number;
 	rpcConcurrency: number;
 	pollIntervalMs: number;
+	/** How often the mempool is read; it is served as of the last read. */
+	mempoolPollIntervalMs: number;
 	requestsPerMinute: number;
 	/**
 	 * Reverse proxies in front of the server, each adding the address it was asked from to
@@ -58,6 +60,7 @@ export function loadConfig(
 		batchSize: int(env, "BATCH_SIZE", 100),
 		rpcConcurrency: Math.max(1, int(env, "RPC_CONCURRENCY", 8)),
 		pollIntervalMs: int(env, "POLL_INTERVAL_MS", 5000),
+		mempoolPollIntervalMs: Math.max(1000, int(env, "MEMPOOL_POLL_INTERVAL_MS", 3000)),
 		requestsPerMinute: int(env, "REQUESTS_PER_MINUTE", 600),
 		trustedProxyHops: int(env, "TRUSTED_PROXY_HOPS", 0),
 	};

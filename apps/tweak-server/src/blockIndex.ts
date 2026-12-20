@@ -1,4 +1,5 @@
-import { computeTxTweak, MissingPrevoutError, type SpTransaction } from "@humid/sp-core";
+import { MissingPrevoutError, type SpTransaction } from "@humid/sp-core";
+import { computeTxTweak } from "@humid/sp-core/native";
 import { bytesToHex } from "@noble/hashes/utils.js";
 
 import type { ElementsBlock, ElementsRpcTx } from "./elements/types";
@@ -63,6 +64,51 @@ function feeSats(tx: ElementsRpcTx, policyAsset: string | undefined): string | n
 }
 
 /**
+ * What the server keeps of one transaction: its tweak and Taproot outputs if it can pay a Silent
+ * Payment, and its spends of Taproot outputs. `where` names it in errors ("Block 5", "Mempool").
+ * Throws if an input lacks its prevout: a tweak must never be served wrong or missing.
+ */
+export function indexTransaction(
+	tx: ElementsRpcTx,
+	policyAsset: string | undefined,
+	where: string,
+): { tx: IndexedTx | null; spends: IndexedSpend[] } {
+	const outs: Array<[number, string]> = [];
+	for (const o of tx.vout) {
+		const spk = o.scriptPubKey.hex.toLowerCase();
+		if (TAPROOT_SCRIPT_PUBKEY.test(spk)) outs.push([o.n, spk.slice(4)]);
+	}
+	let indexed: IndexedTx | null = null;
+	if (outs.length > 0) {
+		let tweak: Uint8Array | undefined;
+		try {
+			tweak = computeTxTweak(toSpTransaction(tx))?.tweak;
+		} catch (err) {
+			if (err instanceof MissingPrevoutError) {
+				throw new Error(`${where}: transaction ${tx.txid} lacks a prevout`, { cause: err });
+			}
+			// A sender cannot build a payment on inputs the tweak cannot be computed from.
+			logger.warn(`${where}: no tweak for ${tx.txid}: ${String(err)}`);
+		}
+		if (tweak) indexed = { txid: tx.txid, tweak: bytesToHex(tweak), outs };
+	}
+
+	const spends: IndexedSpend[] = [];
+	let fee: string | null | undefined;
+	for (const v of tx.vin) {
+		if (v.is_pegin || !v.txid || v.vout === undefined) continue;
+		const spk = v.prevout?.scriptPubKey?.hex?.toLowerCase();
+		if (spk === undefined) {
+			throw new Error(`${where}: input of ${tx.txid} lacks its prevout`);
+		}
+		if (!TAPROOT_SCRIPT_PUBKEY.test(spk)) continue;
+		fee ??= feeSats(tx, policyAsset);
+		spends.push([v.txid.toLowerCase(), v.vout, tx.txid, fee]);
+	}
+	return { tx: indexed, spends };
+}
+
+/**
  * What the server keeps of a block: the tweak and Taproot outputs of each transaction that can pay
  * a Silent Payment, and every spend of a Taproot output. Throws if an input lacks its prevout: a
  * block must never be served with tweaks missing.
@@ -73,39 +119,9 @@ export function indexBlock(block: ElementsBlock, policyAsset?: string): IndexedB
 
 	for (const tx of block.tx) {
 		if (isCoinbase(tx)) continue;
-
-		const outs: Array<[number, string]> = [];
-		for (const o of tx.vout) {
-			const spk = o.scriptPubKey.hex.toLowerCase();
-			if (TAPROOT_SCRIPT_PUBKEY.test(spk)) outs.push([o.n, spk.slice(4)]);
-		}
-		if (outs.length > 0) {
-			let tweak: Uint8Array | undefined;
-			try {
-				tweak = computeTxTweak(toSpTransaction(tx))?.tweak;
-			} catch (err) {
-				if (err instanceof MissingPrevoutError) {
-					throw new Error(`Block ${block.height}: transaction ${tx.txid} lacks a prevout`, {
-						cause: err,
-					});
-				}
-				// A sender cannot build a payment on inputs the tweak cannot be computed from.
-				logger.warn(`Block ${block.height}: no tweak for ${tx.txid}: ${String(err)}`);
-			}
-			if (tweak) txs.push({ txid: tx.txid, tweak: bytesToHex(tweak), outs });
-		}
-
-		let fee: string | null | undefined;
-		for (const v of tx.vin) {
-			if (v.is_pegin || !v.txid || v.vout === undefined) continue;
-			const spk = v.prevout?.scriptPubKey?.hex?.toLowerCase();
-			if (spk === undefined) {
-				throw new Error(`Block ${block.height}: input of ${tx.txid} lacks its prevout`);
-			}
-			if (!TAPROOT_SCRIPT_PUBKEY.test(spk)) continue;
-			fee ??= feeSats(tx, policyAsset);
-			spends.push([v.txid.toLowerCase(), v.vout, tx.txid, fee]);
-		}
+		const indexed = indexTransaction(tx, policyAsset, `Block ${block.height}`);
+		if (indexed.tx) txs.push(indexed.tx);
+		spends.push(...indexed.spends);
 	}
 
 	return {

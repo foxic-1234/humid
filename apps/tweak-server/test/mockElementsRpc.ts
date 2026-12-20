@@ -6,6 +6,10 @@ export class MockElementsRpc implements ElementsRpcClient {
 	chain = "liquidtestnet";
 	private blocks: ElementsBlock[] = [];
 	calls = 0;
+	/** Unconfirmed transactions, in `getrawmempool` order. */
+	mempool: ElementsRpcTx[] = [];
+	/** Mined transactions `getrawtransaction` finds besides the blocks' (txindex). */
+	mined: ElementsRpcTx[] = [];
 
 	/** Replace the chain from `height` up with blocks holding `txsAt(h)`, linked to what is below. */
 	build(height: number, tip: number, txsAt: (h: number) => ElementsRpcTx[] = () => [], fork = "") {
@@ -41,6 +45,24 @@ export class MockElementsRpc implements ElementsRpcClient {
 
 	async getBlockchainInfo(): Promise<{ chain: string }> {
 		return { chain: this.chain };
+	}
+
+	async getRawMempool(): Promise<string[]> {
+		return this.mempool.map((tx) => tx.txid);
+	}
+
+	/** As elementsd answers: without prevouts, with a serialization. */
+	async getRawTransaction(txid: string): Promise<ElementsRpcTx> {
+		this.calls++;
+		const tx = [...this.mempool, ...this.mined, ...this.blocks.flatMap((b) => b.tx)].find(
+			(t) => t.txid === txid,
+		);
+		if (!tx) throw new Error("No such mempool or blockchain transaction");
+		return {
+			...structuredClone(tx),
+			vin: tx.vin.map(({ prevout: _, ...vin }) => structuredClone(vin)),
+			hex: `0200${txid}`,
+		};
 	}
 }
 

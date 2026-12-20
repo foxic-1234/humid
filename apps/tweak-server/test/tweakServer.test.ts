@@ -15,6 +15,7 @@ import { bytesToHex, hexToBytes } from "@noble/hashes/utils.js";
 import { type IndexedBlock, indexBlock } from "../src/blockIndex";
 import type { ElementsRpcTx } from "../src/elements/types";
 import { Ingestor } from "../src/ingestor";
+import { type MempoolTx, MempoolIndex } from "../src/mempool";
 import { clientIp, createHandler, MAX_BLOCKS_PER_REQUEST, RateLimiter } from "../src/server";
 import { BlockStore } from "../src/store";
 import { MockElementsRpc } from "./mockElementsRpc";
@@ -245,6 +246,122 @@ describe("HTTP API", () => {
 		expect(limiter.allow("a", 0)).toBe(false);
 		expect(limiter.allow("b", 0)).toBe(true);
 		expect(limiter.allow("a", 30_000)).toBe(true);
+	});
+});
+
+describe("MempoolIndex", () => {
+	/** The P2WPKH output `paymentTx(nonce)` spends, mined. */
+	function parentOf(nonce: number): ElementsRpcTx {
+		const { tx } = paymentTx(nonce);
+		return {
+			txid: tx.vin[0]!.txid!,
+			vin: [
+				{
+					txid: "e".repeat(64),
+					vout: 0,
+					prevout: { scriptPubKey: { hex: "0014" + "66".repeat(20) } },
+				},
+			],
+			vout: [{ n: 0, scriptPubKey: tx.vin[0]!.prevout!.scriptPubKey! }],
+		};
+	}
+
+	function served(index: MempoolIndex) {
+		return JSON.parse(index.json()!) as { txs: MempoolTx[]; truncated: boolean };
+	}
+
+	test("serves a payment with its tweak, outputs and serialization, and Taproot spends", async () => {
+		const rpc = new MockElementsRpc();
+		const { tx, xonly } = paymentTx(9);
+		const taprootParent: ElementsRpcTx = {
+			txid: "f".repeat(64),
+			vin: [],
+			vout: [{ n: 3, scriptPubKey: { hex: "5120" + "77".repeat(32) } }],
+		};
+		const spendTx = taprootSpend(taprootParent.txid, 3);
+		const plain: ElementsRpcTx = {
+			txid: "1".repeat(64),
+			vin: [{ txid: parentOf(9).txid, vout: 0 }],
+			vout: [{ n: 0, scriptPubKey: { hex: "0014" + "55".repeat(20) } }],
+		};
+		rpc.mined = [parentOf(9), taprootParent];
+		rpc.mempool = [tx, spendTx, plain];
+		const index = new MempoolIndex(rpc, { policyAsset: TESTNET_LBTC });
+
+		expect(index.json()).toBeNull();
+		await index.syncStep();
+
+		const { txs, truncated } = served(index);
+		expect(truncated).toBe(false);
+		expect(txs.map((t) => t.txid)).toEqual([tx.txid, spendTx.txid]);
+		const [payment, spent] = txs;
+		expect(payment!.outs).toEqual([[1, xonly]]);
+		expect(payment!.hex).toBe(`0200${tx.txid}`);
+		expect(spent!.tweak).toBeNull();
+		expect(spent!.spends).toEqual([[taprootParent.txid, 3]]);
+
+		// The wallet's view: the tweak finds the output.
+		const matches = matchTxForRecipient(
+			{ txid: payment!.txid, vin: [], vout: [{ outputIndex: 1, scriptPubKey: `5120${xonly}` }] },
+			hexToBytes(payment!.tweak!),
+			scan.privateKey,
+			spend.publicKey,
+		);
+		expect(matches.map((m) => m.outputIndex)).toEqual([1]);
+	});
+
+	test("fetches a transaction once and forgets it when it leaves the mempool", async () => {
+		const rpc = new MockElementsRpc();
+		const { tx } = paymentTx(10);
+		rpc.mined = [parentOf(10)];
+		rpc.mempool = [tx];
+		const index = new MempoolIndex(rpc);
+		expect(await index.syncStep()).toBe(1);
+		expect(await index.syncStep()).toBe(0);
+		expect(served(index).txs).toHaveLength(1);
+
+		rpc.mempool = [];
+		await index.syncStep();
+		expect(served(index).txs).toEqual([]);
+	});
+
+	test("a transaction whose parent is not found yet is retried, and the list says it is incomplete", async () => {
+		const rpc = new MockElementsRpc();
+		const { tx } = paymentTx(11);
+		rpc.mempool = [tx];
+		const index = new MempoolIndex(rpc);
+		await index.syncStep();
+		expect(served(index)).toEqual({ txs: [], truncated: true });
+
+		rpc.mined = [parentOf(11)];
+		await index.syncStep();
+		expect(served(index).txs.map((t) => t.txid)).toEqual([tx.txid]);
+		expect(served(index).truncated).toBe(false);
+	});
+
+	test("a parent still in the mempool gives its prevouts too", async () => {
+		const rpc = new MockElementsRpc();
+		const { tx } = paymentTx(12);
+		rpc.mempool = [parentOf(12), tx];
+		const index = new MempoolIndex(rpc);
+		await index.syncStep();
+		expect(served(index).txs.map((t) => t.txid)).toEqual([tx.txid]);
+	});
+
+	test("/v1/mempool answers 503 until the mempool is indexed", async () => {
+		const rpc = new MockElementsRpc();
+		const store = new BlockStore(":memory:");
+		const index = new MempoolIndex(rpc);
+		const handle = createHandler(store, { network: "testnet", requestsPerMinute: 0 }, index);
+		const get = () => handle(new Request("http://server/v1/mempool"), "1.2.3.4");
+
+		expect(get().status).toBe(503);
+		await index.syncStep();
+		const res = get();
+		expect(res.status).toBe(200);
+		expect(res.headers.get("Cache-Control")).toBe("no-store");
+		expect(await res.json()).toEqual({ txs: [], truncated: false });
+		store.close();
 	});
 });
 

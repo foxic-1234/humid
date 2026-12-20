@@ -27,6 +27,8 @@ export interface ElementsRpcVout {
 
 export interface ElementsRpcTx {
 	txid: string;
+	/** The serialization, in `getrawtransaction <txid> true`'s answer. */
+	hex?: string;
 	vin: ElementsRpcVin[];
 	vout: ElementsRpcVout[];
 }

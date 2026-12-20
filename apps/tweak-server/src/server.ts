@@ -1,4 +1,5 @@
 import type { TweakServerNetwork } from "./elements/rpcClient";
+import type { MempoolIndex } from "./mempool";
 import type { BlockStore } from "./store";
 
 /** Most blocks one `/v1/blocks` request returns. */
@@ -70,9 +71,15 @@ function json(body: unknown, status = 200, headers: Record<string, string> = {})
 /**
  * The server's HTTP API:
  * - `GET /v1/info`: `{ network, startHeight, tip: { height, hash } | null }`;
- * - `GET /v1/blocks/:from/:to`: `{ blocks: IndexedBlock[] }` for blocks `from..to`, in height order.
+ * - `GET /v1/blocks/:from/:to`: `{ blocks: IndexedBlock[] }` for blocks `from..to`, in height order;
+ * - `GET /v1/mempool`: `{ txs: MempoolTx[], truncated }`, the unconfirmed transactions with a
+ *   Taproot output or spend; `truncated` when some are left out. 503 until the mempool is indexed.
  */
-export function createHandler(store: BlockStore, options: ServerOptions) {
+export function createHandler(
+	store: BlockStore,
+	options: ServerOptions,
+	mempool?: Pick<MempoolIndex, "json">,
+) {
 	const limiter = new RateLimiter(options.requestsPerMinute);
 
 	return (req: Request, ip: string): Response => {
@@ -88,6 +95,12 @@ export function createHandler(store: BlockStore, options: ServerOptions) {
 				200,
 				{ "Cache-Control": "no-store" },
 			);
+		}
+
+		if (path === "/v1/mempool") {
+			const body = mempool?.json();
+			if (!body) return json({ error: "Mempool not indexed" }, 503, { "Retry-After": "10" });
+			return json(body, 200, { "Cache-Control": "no-store" });
 		}
 
 		const range = /^\/v1\/blocks\/(\d{1,10})\/(\d{1,10})$/.exec(path);

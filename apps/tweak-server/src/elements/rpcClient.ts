@@ -1,4 +1,4 @@
-import type { ElementsBlock } from "./types";
+import type { ElementsBlock, ElementsRpcTx } from "./types";
 
 export type TweakServerNetwork = "mainnet" | "testnet" | "regtest";
 
@@ -8,6 +8,9 @@ export interface ElementsRpcClient {
 	/** Verbosity 3: every transaction decoded, with the prevout of each input. */
 	getBlock(hash: string, verbosity: 3): Promise<ElementsBlock>;
 	getBlockchainInfo(): Promise<{ chain: string }>;
+	getRawMempool(): Promise<string[]>;
+	/** Verbose: decoded, with its serialization in `hex`; needs `txindex` for a mined transaction. */
+	getRawTransaction(txid: string): Promise<ElementsRpcTx>;
 }
 
 /** An error elementsd itself returned, with its JSON-RPC error code. */
@@ -88,6 +91,14 @@ export class HttpElementsRpcClient implements ElementsRpcClient {
 
 	getBlockchainInfo(): Promise<{ chain: string }> {
 		return this.call<{ chain: string }>("getblockchaininfo");
+	}
+
+	getRawMempool(): Promise<string[]> {
+		return this.call<string[]>("getrawmempool");
+	}
+
+	getRawTransaction(txid: string): Promise<ElementsRpcTx> {
+		return this.call<ElementsRpcTx>("getrawtransaction", [txid, true]);
 	}
 }
 
