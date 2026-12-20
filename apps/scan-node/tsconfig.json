@@ -1,0 +1,10 @@
+{
+	"extends": "../../tsconfig.json",
+	"compilerOptions": {
+		"tsBuildInfoFile": "../../node_modules/.cache/tsbuildinfo.scan-node.json",
+		"paths": {},
+		// TypeScript 6 no longer auto-includes @types/*; the node runs on Bun.
+		"types": ["bun"]
+	},
+	"include": ["src", "test"]
+}

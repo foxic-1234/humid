@@ -127,11 +127,25 @@
         "@tanstack/react-virtual": "^3.14.5",
       },
     },
+    "apps/scan-node": {
+      "name": "@humid/scan-node",
+      "version": "1.0.0",
+      "dependencies": {
+        "@humid/sp-core": "workspace:*",
+        "@noble/curves": "1.9.7",
+        "@noble/hashes": "1.8.0",
+      },
+      "devDependencies": {
+        "@types/node": "^25.9.1",
+        "typescript": "^6.0.3",
+      },
+    },
     "apps/tweak-server": {
       "name": "@humid/tweak-server",
       "version": "1.0.0",
       "dependencies": {
         "@humid/sp-core": "workspace:*",
+        "@noble/curves": "1.9.7",
         "@noble/hashes": "1.8.0",
       },
     },
@@ -444,6 +458,8 @@
     "@humanwhocodes/retry": ["@humanwhocodes/retry@0.4.2", "", {}, "sha512-xeO57FpIu4p1Ri3Jq/EXq4ClRm86dVF2z/+kvFnyqVYRavTZmaFaUBbWCOuuTh0o/g7DSsk6kc2vrS4Vl5oPOQ=="],
 
     "@humid/appkit-injected-adapter": ["@humid/appkit-injected-adapter@workspace:packages/appkit-injected-adapter"],
+
+    "@humid/scan-node": ["@humid/scan-node@workspace:apps/scan-node"],
 
     "@humid/smplx-compiler": ["@humid/smplx-compiler@workspace:packages/smplx-compiler"],
 

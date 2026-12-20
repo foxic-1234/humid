@@ -1,0 +1,143 @@
+import { parseRawElementsTransaction } from "@humid/sp-core";
+
+import type { DatabaseAdapter, EventRecord } from "../db/types";
+import type { ElementsRpcClient } from "../elements/rpcClient";
+import { logger } from "../logger/sanitizedLogger";
+
+// In-memory cache for raw transaction hexes
+const rawTxHexCache = new Map<string, string>();
+const MAX_RAW_HEX_CACHE = 1000;
+
+/** Raw hex of `txid` from the cache or elementsd (-txindex), or undefined if unavailable. */
+async function getRawTxHex(
+	rpcClient: ElementsRpcClient,
+	txid: string,
+): Promise<string | undefined> {
+	const cached = rawTxHexCache.get(txid);
+	if (cached) return cached;
+	try {
+		const fetched = await rpcClient.getRawTransaction(txid, false);
+		const hex = typeof fetched === "string" ? fetched : fetched?.hex;
+		if (typeof hex !== "string") return undefined;
+		if (rawTxHexCache.size >= MAX_RAW_HEX_CACHE) {
+			const first = rawTxHexCache.keys().next().value;
+			if (first) rawTxHexCache.delete(first);
+		}
+		rawTxHexCache.set(txid, hex);
+		return hex;
+	} catch (err) {
+		logger.debug(`Could not fetch raw transaction ${txid}`, err);
+		return undefined;
+	}
+}
+
+/**
+ * Raw hexes of the transactions spent by `txid`: hints that spare the client explorer lookups of
+ * the prevouts. The client checks each hint's hash against its input's txid.
+ */
+async function getParentTxHexes(
+	rpcClient: ElementsRpcClient,
+	txid: string,
+): Promise<string[] | undefined> {
+	const rawTxHex = await getRawTxHex(rpcClient, txid);
+	if (!rawTxHex) return undefined;
+	try {
+		const parentTxids = parseRawElementsTransaction(rawTxHex)
+			.vin.filter((v) => !v.isCoinbase && v.txid)
+			.map((v) => v.txid);
+		const parents: string[] = [];
+		for (const parentTxid of parentTxids) {
+			const hex = await getRawTxHex(rpcClient, parentTxid);
+			if (hex) parents.push(hex);
+		}
+		return parents.length > 0 ? parents : undefined;
+	} catch (err) {
+		logger.debug(`Could not parse raw transaction ${txid} to find its parents`, err);
+		return undefined;
+	}
+}
+
+export async function handleGetEvents(
+	accountId: string,
+	url: URL,
+	db: DatabaseAdapter,
+	rpcClient?: ElementsRpcClient,
+): Promise<{ status: number; body: any }> {
+	const sinceParam = url.searchParams.get("since") ?? "0";
+	const limitParam = url.searchParams.get("limit") ?? "100";
+
+	const sinceSeq = Number.parseInt(sinceParam, 10);
+	if (Number.isNaN(sinceSeq) || sinceSeq < 0) {
+		return {
+			status: 400,
+			body: {
+				error: {
+					code: "INVALID_QUERY_PARAM",
+					message: "Parameter 'since' must be a non-negative integer",
+					details: null,
+				},
+			},
+		};
+	}
+
+	let limit = Number.parseInt(limitParam, 10);
+	if (Number.isNaN(limit) || limit <= 0) {
+		return {
+			status: 400,
+			body: {
+				error: {
+					code: "INVALID_QUERY_PARAM",
+					message: "Parameter 'limit' must be a positive integer",
+					details: null,
+				},
+			},
+		};
+	}
+
+	if (limit > 500) {
+		limit = 500;
+	}
+
+	const rawEvents = db.getEventsSince(accountId, sinceSeq, limit);
+	const events: EventRecord[] = [];
+
+	for (const ev of rawEvents) {
+		const prevTxHexes =
+			(ev.type === "found" || ev.type === "confirmed") && rpcClient
+				? await getParentTxHexes(rpcClient, ev.txid)
+				: undefined;
+
+		let blockTime = ev.blockTime ?? null;
+		if (blockTime === null && ev.blockHeight != null) {
+			const b = db.getBlockByHeight(ev.blockHeight);
+			if (b) {
+				blockTime = b.timestamp;
+			}
+		}
+
+		events.push({
+			...ev,
+			blockTime,
+			prevTxHexes,
+		});
+	}
+
+	// Update last_seen_at for retention tracking
+	try {
+		db.updateAccount(accountId, { lastSeenAt: new Date().toISOString() });
+	} catch {
+		// Ignore if account was deleted concurrently
+	}
+
+	const lastSeq = events.length > 0 ? events[events.length - 1]!.seq : sinceSeq;
+	const hasMore = events.length === limit;
+
+	return {
+		status: 200,
+		body: {
+			events,
+			nextSeq: lastSeq,
+			hasMore,
+		},
+	};
+}
