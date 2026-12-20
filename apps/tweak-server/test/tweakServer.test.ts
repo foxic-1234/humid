@@ -16,7 +16,13 @@ import { type IndexedBlock, indexBlock } from "../src/blockIndex";
 import type { ElementsRpcTx } from "../src/elements/types";
 import { Ingestor } from "../src/ingestor";
 import { type MempoolTx, MempoolIndex } from "../src/mempool";
-import { clientIp, createHandler, MAX_BLOCKS_PER_REQUEST, RateLimiter } from "../src/server";
+import {
+	clientIp,
+	createHandler,
+	MAX_BLOCKS_PER_REQUEST,
+	namesEtag,
+	RateLimiter,
+} from "../src/server";
 import { BlockStore } from "../src/store";
 import { MockElementsRpc } from "./mockElementsRpc";
 
@@ -422,6 +428,22 @@ describe("MempoolIndex", () => {
 		await restarted.syncStep();
 		expect(restarted.etag()).not.toBe(index.etag());
 		store.close();
+	});
+});
+
+describe("namesEtag", () => {
+	const tag = '"a1b2-7"';
+	test("takes the tag back as a compressing proxy may have changed it", () => {
+		expect(namesEtag(tag, tag)).toBe(true);
+		expect(namesEtag('W/"a1b2-7"', tag)).toBe(true);
+		expect(namesEtag('"a1b2-7-zstd"', tag)).toBe(true);
+		expect(namesEtag('W/"a1b2-7-gzip"', tag)).toBe(true);
+		expect(namesEtag('"x-1", "a1b2-7"', tag)).toBe(true);
+	});
+	test("refuses other versions", () => {
+		expect(namesEtag(null, tag)).toBe(false);
+		expect(namesEtag('"a1b2-70"', tag)).toBe(false);
+		expect(namesEtag('"a1b2-8-zstd"', tag)).toBe(false);
 	});
 });
 

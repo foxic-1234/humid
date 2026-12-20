@@ -63,6 +63,23 @@ const CORS_HEADERS = {
 	"Access-Control-Expose-Headers": "ETag",
 };
 
+/**
+ * Whether `If-None-Match` names `etag`. A compressing proxy may hand the client a weak tag or one
+ * with its encoding appended (`"…-zstd"`), which the client then sends back.
+ */
+export function namesEtag(ifNoneMatch: string | null, etag: string): boolean {
+	if (!ifNoneMatch) return false;
+	return ifNoneMatch
+		.split(",")
+		.map((tag) =>
+			tag
+				.trim()
+				.replace(/^W\//, "")
+				.replace(/-(?:gzip|zstd|br|deflate)"$/, '"'),
+		)
+		.includes(etag);
+}
+
 function json(body: unknown, status = 200, headers: Record<string, string> = {}): Response {
 	return new Response(typeof body === "string" ? body : JSON.stringify(body), {
 		status,
@@ -107,7 +124,7 @@ export function createHandler(
 				return json({ error: "Mempool not indexed" }, 503, { "Retry-After": "10" });
 			}
 			// Polled every few seconds: an unchanged list costs no download.
-			if (req.headers.get("If-None-Match") === etag) {
+			if (namesEtag(req.headers.get("If-None-Match"), etag)) {
 				return new Response(null, {
 					status: 304,
 					headers: { ...CORS_HEADERS, ETag: etag, "Cache-Control": "no-store" },
