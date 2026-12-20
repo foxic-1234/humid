@@ -1,14 +1,18 @@
 import { parseRawElementsTransaction } from "@humid/sp-core";
 
 import type { DatabaseAdapter, EventRecord } from "../db/types";
-import type { ElementsRpcClient } from "../elements/rpcClient";
+import { type ElementsRpcClient, isTxNotFoundError } from "../elements/rpcClient";
 import { logger } from "../logger/sanitizedLogger";
 
 // In-memory cache for raw transaction hexes
 const rawTxHexCache = new Map<string, string>();
 const MAX_RAW_HEX_CACHE = 1000;
 
-/** Raw hex of `txid` from the cache or elementsd (-txindex), or undefined if unavailable. */
+/**
+ * Raw hex of `txid` from the cache or elementsd (-txindex); undefined if elementsd knows no such
+ * transaction. Any other failure throws: the client must not take a missing transaction for one
+ * the node could not reach, or it would ask an explorer for it by txid.
+ */
 async function getRawTxHex(
 	rpcClient: ElementsRpcClient,
 	txid: string,
@@ -26,7 +30,8 @@ async function getRawTxHex(
 		rawTxHexCache.set(txid, hex);
 		return hex;
 	} catch (err) {
-		logger.debug(`Could not fetch raw transaction ${txid}`, err);
+		if (!isTxNotFoundError(err)) throw err;
+		logger.debug(`No raw transaction ${txid}`, err);
 		return undefined;
 	}
 }
@@ -41,19 +46,57 @@ async function getParentTxHexes(
 ): Promise<string[] | undefined> {
 	const rawTxHex = await getRawTxHex(rpcClient, txid);
 	if (!rawTxHex) return undefined;
+	let parentTxids: string[];
 	try {
-		const parentTxids = parseRawElementsTransaction(rawTxHex)
+		parentTxids = parseRawElementsTransaction(rawTxHex)
 			.vin.filter((v) => !v.isCoinbase && v.txid)
 			.map((v) => v.txid);
-		const parents: string[] = [];
-		for (const parentTxid of parentTxids) {
-			const hex = await getRawTxHex(rpcClient, parentTxid);
-			if (hex) parents.push(hex);
-		}
-		return parents.length > 0 ? parents : undefined;
 	} catch (err) {
 		logger.debug(`Could not parse raw transaction ${txid} to find its parents`, err);
 		return undefined;
+	}
+	const parents: string[] = [];
+	for (const parentTxid of parentTxids) {
+		// A peg-in's parent is a Bitcoin transaction elementsd does not know.
+		const hex = await getRawTxHex(rpcClient, parentTxid);
+		if (hex) parents.push(hex);
+	}
+	return parents.length > 0 ? parents : undefined;
+}
+
+/** The events as served: each with its transaction (and its parents) or its spending transaction. */
+async function withTransactions(
+	rawEvents: EventRecord[],
+	events: EventRecord[],
+	db: DatabaseAdapter,
+	rpcClient?: ElementsRpcClient,
+): Promise<void> {
+	for (const ev of rawEvents) {
+		const funding = ev.type === "found" || ev.type === "confirmed";
+		const prevTxHexes =
+			funding && rpcClient ? await getParentTxHexes(rpcClient, ev.txid) : undefined;
+		// The transaction itself, so the wallet need not ask an explorer for it by txid.
+		const txHex = funding && rpcClient ? await getRawTxHex(rpcClient, ev.txid) : undefined;
+		const spentInTxHex =
+			ev.type === "spent" && ev.spentInTxid && rpcClient
+				? await getRawTxHex(rpcClient, ev.spentInTxid)
+				: undefined;
+
+		let blockTime = ev.blockTime ?? null;
+		if (blockTime === null && ev.blockHeight != null) {
+			const b = db.getBlockByHeight(ev.blockHeight);
+			if (b) {
+				blockTime = b.timestamp;
+			}
+		}
+
+		events.push({
+			...ev,
+			blockTime,
+			prevTxHexes,
+			...(txHex ? { txHex } : {}),
+			...(spentInTxHex ? { spentInTxHex } : {}),
+		});
 	}
 }
 
@@ -101,32 +144,20 @@ export async function handleGetEvents(
 	const rawEvents = db.getEventsSince(accountId, sinceSeq, limit);
 	const events: EventRecord[] = [];
 
-	for (const ev of rawEvents) {
-		const funding = ev.type === "found" || ev.type === "confirmed";
-		const prevTxHexes =
-			funding && rpcClient ? await getParentTxHexes(rpcClient, ev.txid) : undefined;
-		// The transaction itself, so the wallet need not ask an explorer for it by txid.
-		const txHex = funding && rpcClient ? await getRawTxHex(rpcClient, ev.txid) : undefined;
-		const spentInTxHex =
-			ev.type === "spent" && ev.spentInTxid && rpcClient
-				? await getRawTxHex(rpcClient, ev.spentInTxid)
-				: undefined;
-
-		let blockTime = ev.blockTime ?? null;
-		if (blockTime === null && ev.blockHeight != null) {
-			const b = db.getBlockByHeight(ev.blockHeight);
-			if (b) {
-				blockTime = b.timestamp;
-			}
-		}
-
-		events.push({
-			...ev,
-			blockTime,
-			prevTxHexes,
-			...(txHex ? { txHex } : {}),
-			...(spentInTxHex ? { spentInTxHex } : {}),
-		});
+	try {
+		await withTransactions(rawEvents, events, db, rpcClient);
+	} catch (err) {
+		logger.warn("Events: elementsd did not give a transaction", err);
+		return {
+			status: 503,
+			body: {
+				error: {
+					code: "NODE_UNAVAILABLE",
+					message: "The node could not read transactions from elementsd; try again later",
+					details: null,
+				},
+			},
+		};
 	}
 
 	// Update last_seen_at for retention tracking
@@ -145,6 +176,8 @@ export async function handleGetEvents(
 			events,
 			nextSeq: lastSeq,
 			hasMore,
+			// Events carry their transactions: one without was not found by elementsd.
+			...(rpcClient ? { eventTxs: true } : {}),
 		},
 	};
 }

@@ -128,6 +128,50 @@ describe("Delivery API", () => {
 		expect(res.body.events[0].prevTxHexes).toBeUndefined();
 	});
 
+	describe("an event whose transaction elementsd cannot give", () => {
+		const spentEvent = (accountId: string, spentInTxid: string) => ({
+			accountId,
+			type: "spent" as const,
+			txid: "47".repeat(32),
+			vout: 0,
+			k: 0,
+			labelIndex: null,
+			blockHeight: null,
+			blockHash: null,
+			spentInTxid,
+			createdAt: new Date().toISOString(),
+		});
+
+		it("is served without it when elementsd knows no such transaction", async () => {
+			const db = createDatabase(":memory:");
+			const accountId = "c6".repeat(32);
+			db.insertEvents([spentEvent(accountId, "48".repeat(32))]);
+			const url = new URL(`http://localhost:3000/v1/accounts/${accountId}/events?since=0`);
+
+			const res = await handleGetEvents(accountId, url, db, new MockElementsRpcClient());
+
+			expect(res.status).toBe(200);
+			expect(res.body.eventTxs).toBe(true);
+			expect(res.body.events[0].spentInTxHex).toBeUndefined();
+		});
+
+		it("is not served while elementsd does not answer", async () => {
+			const db = createDatabase(":memory:");
+			const accountId = "c7".repeat(32);
+			db.insertEvents([spentEvent(accountId, "49".repeat(32))]);
+			const rpc = new MockElementsRpcClient();
+			rpc.getRawTransaction = async () => {
+				throw new Error("connect ECONNREFUSED");
+			};
+			const url = new URL(`http://localhost:3000/v1/accounts/${accountId}/events?since=0`);
+
+			const res = await handleGetEvents(accountId, url, db, rpc);
+
+			expect(res.status).toBe(503);
+			expect(res.body.error.code).toBe("NODE_UNAVAILABLE");
+		});
+	});
+
 	it("serves authenticated GET /v1/accounts/:id/events via HTTP", async () => {
 		const db = createDatabase(":memory:");
 		const kms = new LocalKmsProvider(undefined, { allowEphemeral: true });
