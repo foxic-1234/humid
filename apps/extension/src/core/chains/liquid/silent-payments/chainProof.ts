@@ -76,8 +76,9 @@ function blockContents(api: string, hash: string): Promise<CachedBlock | null> {
 		blocks.set(key, cached);
 		if (blocks.size > MAX_CACHED_BLOCKS) blocks.delete(blocks.keys().next().value!);
 		// A failed answer is asked again next time.
-		void cached.then((b) => {
-			if (!b) blocks.delete(key);
+		const entry = cached;
+		void entry.then((b) => {
+			if (!b && blocks.get(key) === entry) blocks.delete(key);
 		});
 	}
 	return cached;
@@ -112,6 +113,7 @@ export async function inBlockAt(
 	txid: string,
 	height: number,
 ): Promise<boolean | null> {
+	if (!Number.isSafeInteger(height) || height < 0) return false;
 	const hash = await hashAt(api, height);
 	if (hash === null) return null;
 	if (hash === "absent") return false;
@@ -141,7 +143,9 @@ export async function locateTx(
 		return txids.has(id) ? { confirmed: false } : "absent";
 	}
 	const claimed = claim.blockHash.toLowerCase();
-	if (!Number.isSafeInteger(claim.blockHeight) || !HEX32.test(claimed)) return "absent";
+	if (!Number.isSafeInteger(claim.blockHeight) || claim.blockHeight < 0 || !HEX32.test(claimed)) {
+		return "absent";
+	}
 	const hash = await hashAt(api, claim.blockHeight);
 	if (hash === null) return null;
 	if (hash === "absent" || hash !== claimed) return "absent";

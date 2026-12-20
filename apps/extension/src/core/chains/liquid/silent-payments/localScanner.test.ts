@@ -1920,8 +1920,9 @@ describe("Autonomous Wallet Scanner (localScanner)", () => {
 			expect(await defaultBirthdayHeight("https://unused", 3_000_000, noHints, 2_500_000)).toBe(
 				2_500_000,
 			);
-			// Never above the tip, and the wallet's own hints still win.
+			// Never above the tip.
 			expect(await defaultBirthdayHeight("https://unused", 2000, noHints, 2_500_000)).toBe(2000);
+			// A Silent Payment may predate the first LWK transaction: only the user's date bounds it.
 			expect(
 				await defaultBirthdayHeight(
 					"https://unused",
@@ -1929,7 +1930,22 @@ describe("Autonomous Wallet Scanner (localScanner)", () => {
 					{ earliestTxHeight: async () => 2_900_000 },
 					2_500_000,
 				),
+			).toBe(2_500_000);
+			expect(
+				await defaultBirthdayHeight("https://unused", 3_000_000, {
+					earliestTxHeight: async () => 2_900_000,
+				}),
 			).toBe(2_900_000 - RESTORED_MARGIN_BLOCKS);
+			// The user's date still bounds it.
+			globalThis.fetch = fakeExplorer(5000, {}, () => undefined);
+			expect(
+				await defaultBirthdayHeight(
+					"https://blockstream.info/liquidtestnet/api",
+					5000,
+					{ earliestTxHeight: async () => 4500, walletCreatedAt: timeOfBlock(4000) },
+					10,
+				),
+			).toBe(4000 - RESTORED_MARGIN_BLOCKS);
 			// A new wallet starts at the tip whatever the server.
 			expect(await defaultBirthdayHeight("https://unused", 3_000_000, undefined, 2_500_000)).toBe(
 				3_000_000 - DEFAULT_LOOKBACK_BLOCKS + 1,

@@ -1434,10 +1434,19 @@ async function scanMempoolFromTweakServer({
 	const detected: TrackedSilentPaymentUtxo[] = [];
 	for (const entry of txs) {
 		if (seen.has(entry.txid)) continue;
+		let tx: ReturnType<typeof parseRawElementsTransaction> | null = null;
 		try {
-			const tx = parseRawElementsTransaction(entry.hex);
+			tx = parseRawElementsTransaction(entry.hex);
+		} catch {
+			// Handled below with a txid mismatch.
+		}
+		// Unparsable or not the listed txid: the server's fault, and the block scan finds the
+		// transaction once mined.
+		if (!tx || tx.txid !== entry.txid) {
 			seen.add(entry.txid);
-			if (tx.txid !== entry.txid) continue;
+			continue;
+		}
+		try {
 			const matches = await scanTransaction({
 				blockTime: null,
 				chain,
@@ -1452,9 +1461,10 @@ async function scanMempoolFromTweakServer({
 				tx,
 				unspent,
 			});
+			seen.add(entry.txid);
 			detected.push(...matches.filter((m) => !m.unblindFailed));
 		} catch {
-			// Unparsable: the server's fault, and the block scan finds the transaction once mined.
+			// Transient: not marked seen, so the next run retries it.
 		}
 	}
 	return detected;
@@ -1551,8 +1561,9 @@ export async function heightAtOrBefore(
  * Where an account's first scan starts. A new wallet cannot have received anything before it
  * existed: the lookback window ends at the tip, so the first run fits in one batch. A restored
  * wallet may have, so it starts a day before the earlier of its earliest LWK transaction and the
- * date the user gave for it. With neither: the whole history (`wholeHistoryFrom`) when a server
- * makes that fast, else 30 days back.
+ * date the user gave for it. With neither: 30 days back. When a server makes the whole history
+ * (`wholeHistoryFrom`) fast, only the user's date bounds it: a Silent Payment may predate the
+ * wallet's first LWK transaction.
  */
 export async function defaultBirthdayHeight(
 	explorerApi: string,
@@ -1564,8 +1575,10 @@ export async function defaultBirthdayHeight(
 		return Math.max(0, tipHeight - DEFAULT_LOOKBACK_BLOCKS + 1);
 	}
 	const starts: number[] = [];
-	const earliest = await restoredWallet.earliestTxHeight();
-	if (earliest !== undefined) starts.push(Math.min(earliest, tipHeight));
+	if (wholeHistoryFrom === undefined) {
+		const earliest = await restoredWallet.earliestTxHeight();
+		if (earliest !== undefined) starts.push(Math.min(earliest, tipHeight));
+	}
 	const { walletCreatedAt } = restoredWallet;
 	if (walletCreatedAt !== undefined && Number.isFinite(walletCreatedAt)) {
 		const time = Math.floor(walletCreatedAt / 1000);
