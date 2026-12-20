@@ -1,5 +1,6 @@
 import {
 	deriveBlindingKey,
+	ELIP352_FIRST_BLOCK,
 	encodeTaprootAddress,
 	hasTaprootOutput,
 	matchTxWithSharedSecret,
@@ -1550,12 +1551,14 @@ export async function heightAtOrBefore(
  * Where an account's first scan starts. A new wallet cannot have received anything before it
  * existed: the lookback window ends at the tip, so the first run fits in one batch. A restored
  * wallet may have, so it starts a day before the earlier of its earliest LWK transaction and the
- * date the user gave for it. With neither: 30 days back.
+ * date the user gave for it. With neither: the whole history (`wholeHistoryFrom`) when a server
+ * makes that fast, else 30 days back.
  */
 export async function defaultBirthdayHeight(
 	explorerApi: string,
 	tipHeight: number,
 	restoredWallet: RestoredWallet | undefined,
+	wholeHistoryFrom?: number,
 ): Promise<number> {
 	if (!restoredWallet) {
 		return Math.max(0, tipHeight - DEFAULT_LOOKBACK_BLOCKS + 1);
@@ -1568,12 +1571,14 @@ export async function defaultBirthdayHeight(
 		const time = Math.floor(walletCreatedAt / 1000);
 		starts.push(await heightAtOrBefore(explorerApi, tipHeight, time));
 	}
-	return Math.max(
-		0,
-		starts.length > 0
-			? Math.min(...starts) - RESTORED_MARGIN_BLOCKS
-			: tipHeight - RESTORED_LOOKBACK_BLOCKS,
-	);
+	if (starts.length > 0) return Math.max(0, Math.min(...starts) - RESTORED_MARGIN_BLOCKS);
+	if (wholeHistoryFrom !== undefined) return Math.max(0, Math.min(wholeHistoryFrom, tipHeight));
+	return Math.max(0, tipHeight - RESTORED_LOOKBACK_BLOCKS);
+}
+
+/** Where a search of the chain's whole Silent Payments history starts. */
+export function wholeHistoryStart(chain: Pick<LiquidChainRecord, "settings">): number {
+	return ELIP352_FIRST_BLOCK[chain.settings.network];
 }
 
 /**
@@ -1747,7 +1752,17 @@ export async function syncFromExplorer(options: {
 					effectiveBirthday = startHeight;
 				} else {
 					try {
-						startHeight = await defaultBirthdayHeight(explorerApi, tipHeight, restoredWallet);
+						// A tweak server makes the whole history a matter of minutes.
+						const wholeHistory =
+							resolveScanSource(chain.settings).mode === "tweak-server"
+								? wholeHistoryStart(chain)
+								: undefined;
+						startHeight = await defaultBirthdayHeight(
+							explorerApi,
+							tipHeight,
+							restoredWallet,
+							wholeHistory,
+						);
 					} catch (err) {
 						// Nothing is saved: the next run looks for the start again.
 						setSilentPaymentLocalScanProgress(chain.id, silentPaymentAddress, {

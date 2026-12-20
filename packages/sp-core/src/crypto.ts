@@ -38,6 +38,13 @@ export const AUTH_TAG = "LiquidSilentPayments/Auth";
 export const K_MAX = 2323;
 
 /**
+ * Where a search of the whole history starts, per network. ELIP-352 has no activation height: this
+ * is the scanning floor of this implementation, and payments below it are not looked for. Regtest
+ * chains start anew, so they are searched from genesis.
+ */
+export const ELIP352_FIRST_BLOCK = { mainnet: 3_400_000, testnet: 2_500_000, regtest: 0 } as const;
+
+/**
  * Standard BIP 340 / BIP 352 tagged hash:
  * SHA256(SHA256(tag) || SHA256(tag) || data)
  */

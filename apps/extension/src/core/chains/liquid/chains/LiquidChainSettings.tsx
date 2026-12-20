@@ -20,6 +20,7 @@ import {
 	type LiquidChainRecord,
 	type LiquidChainSettings as LiquidChainSettingsModel,
 	type LiquidHttpHeader,
+	SILENT_PAYMENTS_HISTORY_START,
 } from "./LiquidChainRecord";
 import { SilentPaymentLabelsField } from "./SilentPaymentLabelsField";
 import { SilentPaymentScanModeField } from "./SilentPaymentScanModeField";
@@ -154,6 +155,17 @@ export function LiquidChainSettings({ chain, onChange }: LiquidChainSettingsProp
 							<UiButton
 								type="button"
 								size="sm"
+								variant="ghost"
+								onClick={() =>
+									setRescanHeight(String(SILENT_PAYMENTS_HISTORY_START[settings.network]))
+								}
+								disabled={isRescanning}
+							>
+								Whole history
+							</UiButton>
+							<UiButton
+								type="button"
+								size="sm"
 								variant="outline"
 								onClick={handleRescan}
 								disabled={isRescanning || !rescanHeight.trim()}
@@ -163,7 +175,9 @@ export function LiquidChainSettings({ chain, onChange }: LiquidChainSettingsProp
 						</div>
 						<UiFieldDescription>
 							Applies to the selected account on this network. New accounts scan from the current
-							block; for an imported wallet, rescan from the height of its first Silent Payment.
+							block; for an imported wallet, rescan from the height of its first Silent Payment, or
+							from the first block Silent Payments are looked for in (<b>Whole history</b>). A tweak
+							server or a scan node searches it in minutes; the wallet alone takes hours.
 						</UiFieldDescription>
 					</UiField>
 

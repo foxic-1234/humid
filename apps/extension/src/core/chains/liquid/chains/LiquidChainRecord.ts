@@ -23,6 +23,16 @@ export const LIQUID_NETWORK_KINDS = {
 
 export type LiquidNetworkKind = (typeof LIQUID_NETWORK_KINDS)[keyof typeof LIQUID_NETWORK_KINDS];
 
+/**
+ * Where a search of the whole Silent Payments history starts: sp-core's `ELIP352_FIRST_BLOCK`,
+ * repeated here so the settings page does not load sp-core.
+ */
+export const SILENT_PAYMENTS_HISTORY_START: Record<LiquidNetworkKind, number> = {
+	mainnet: 3_400_000,
+	testnet: 2_500_000,
+	regtest: 0,
+};
+
 export type LiquidHttpHeader = { name: string; value: string };
 
 export type LiquidChainBackend = {

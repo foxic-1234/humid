@@ -10,7 +10,7 @@ import {
 	setSystemTime,
 } from "bun:test";
 
-import { computeLabelTweak, zeroizeRecipientKeys } from "@humid/sp-core";
+import { computeLabelTweak, ELIP352_FIRST_BLOCK, zeroizeRecipientKeys } from "@humid/sp-core";
 import { encodeRawElementsTransaction } from "@humid/sp-core/testing";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex, hexToBytes } from "@noble/hashes/utils.js";
@@ -18,6 +18,7 @@ import { bytesToHex, hexToBytes } from "@noble/hashes/utils.js";
 import { loadLwkWasm } from "../adapters/lwk/loadLwkWasm";
 import { lwk } from "../adapters/lwk/lwkWasmForTests";
 import { createLiquidChainRecord } from "../chains/createBuiltInLiquidChains";
+import { SILENT_PAYMENTS_HISTORY_START } from "../chains/LiquidChainRecord";
 import { LIQUID_TESTNET_CHAIN_ID } from "../domain/LiquidChain";
 import { resetExplorerLimiterForTesting } from "./explorer";
 import {
@@ -55,9 +56,11 @@ import {
 	usableExplorerApis,
 } from "./index";
 import {
+	defaultBirthdayHeight,
 	fetchAllBlockTransactions,
 	heightAtOrBefore,
 	spentOutpointFingerprint,
+	wholeHistoryStart,
 } from "./localScanner";
 import {
 	buildPaymentTx,
@@ -1910,6 +1913,32 @@ describe("Autonomous Wallet Scanner (localScanner)", () => {
 			expect(await getSilentPaymentBirthday(chain.id, address)).toBe(
 				Math.max(0, 2000 - RESTORED_LOOKBACK_BLOCKS),
 			);
+		});
+
+		it("goes back over the whole history without any transaction when a server makes it fast", async () => {
+			const noHints = { earliestTxHeight: async () => undefined };
+			expect(await defaultBirthdayHeight("https://unused", 3_000_000, noHints, 2_500_000)).toBe(
+				2_500_000,
+			);
+			// Never above the tip, and the wallet's own hints still win.
+			expect(await defaultBirthdayHeight("https://unused", 2000, noHints, 2_500_000)).toBe(2000);
+			expect(
+				await defaultBirthdayHeight(
+					"https://unused",
+					3_000_000,
+					{ earliestTxHeight: async () => 2_900_000 },
+					2_500_000,
+				),
+			).toBe(2_900_000 - RESTORED_MARGIN_BLOCKS);
+			// A new wallet starts at the tip whatever the server.
+			expect(await defaultBirthdayHeight("https://unused", 3_000_000, undefined, 2_500_000)).toBe(
+				3_000_000 - DEFAULT_LOOKBACK_BLOCKS + 1,
+			);
+		});
+
+		it("the settings page's whole history starts where sp-core's does", () => {
+			expect(SILENT_PAYMENTS_HISTORY_START).toEqual(ELIP352_FIRST_BLOCK);
+			expect(wholeHistoryStart(chain)).toBe(ELIP352_FIRST_BLOCK.testnet);
 		});
 
 		it("keeps an existing birthday and does not read the history", async () => {

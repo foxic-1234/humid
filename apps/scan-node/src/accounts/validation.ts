@@ -1,4 +1,4 @@
-import { computeAccountId } from "@humid/sp-core";
+import { computeAccountId, ELIP352_FIRST_BLOCK } from "@humid/sp-core";
 import { secp256k1 } from "@noble/curves/secp256k1.js";
 import { bytesToHex, hexToBytes } from "@noble/hashes/utils.js";
 
@@ -7,14 +7,14 @@ export const CURVE_ORDER = secp256k1.CURVE.n;
 export const MAX_LABELS = 100;
 
 /**
- * Lowest birthday the node accepts per network. ELIP-352 has no activation height: this is the
- * PoC's scanning floor, bounding how far back one account can make the node backfill. Payments
- * below it are never found (docs/scan-node-protocol.md, PUT /v1/accounts).
+ * Lowest birthday the node accepts per network: the scanning floor (`ELIP352_FIRST_BLOCK`), bounding
+ * how far back one account can make the node backfill. Payments below it are never found
+ * (docs/scan-node-protocol.md, PUT /v1/accounts).
  */
 export const ELIP352_ACTIVATION: Record<string, number> = {
-	"liquid-mainnet": 3400000,
-	"liquid-testnet": 2500000,
-	"liquid-regtest": 0,
+	"liquid-mainnet": ELIP352_FIRST_BLOCK.mainnet,
+	"liquid-testnet": ELIP352_FIRST_BLOCK.testnet,
+	"liquid-regtest": ELIP352_FIRST_BLOCK.regtest,
 };
 
 export function validateLabelIndices(raw: unknown): number[] {

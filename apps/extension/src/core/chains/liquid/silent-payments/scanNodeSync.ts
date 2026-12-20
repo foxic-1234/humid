@@ -16,6 +16,7 @@ import {
 	explicitFeeSats,
 	fetchSpendDetails,
 	type RestoredWallet,
+	wholeHistoryStart,
 } from "./localScanner";
 import {
 	deleteScanNodeAccount,
@@ -118,7 +119,13 @@ async function resolveBirthday(options: SyncOptions): Promise<number> {
 	const res = await fetchWithRetryAndBackoff(`${explorerApi}/blocks/tip/height`);
 	const tipHeight = res.ok ? Number.parseInt(await res.text(), 10) : Number.NaN;
 	if (!Number.isSafeInteger(tipHeight)) throw new Error("The block explorer did not answer");
-	const birthday = await defaultBirthdayHeight(explorerApi, tipHeight, restoredWallet);
+	// The node searches the whole history in minutes.
+	const birthday = await defaultBirthdayHeight(
+		explorerApi,
+		tipHeight,
+		restoredWallet,
+		wholeHistoryStart(chain),
+	);
 	await saveSilentPaymentBirthday(chain.id, silentPaymentAddress, birthday);
 	return birthday;
 }
