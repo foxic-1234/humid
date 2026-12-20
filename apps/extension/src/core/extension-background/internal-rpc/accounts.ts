@@ -7,6 +7,7 @@ import type {
 	ActivityPage,
 	CreateAccountInput,
 	CreateSilentPaymentLabelInput,
+	DeleteSilentPaymentNodeAccountInput,
 	EstimateMaxSendInput,
 	EstimateMaxSendResult,
 	GetActivityInput,
@@ -23,6 +24,7 @@ import type {
 	SendTransferInput,
 	SendTransferResult,
 	SetSelectedAccountInput,
+	SetSilentPaymentsScanInput,
 	SilentPaymentLabelView,
 	TransferReview,
 } from "@/core/accounts/application/accounts-rpc/model/types";
@@ -40,6 +42,11 @@ export type SilentPaymentLabelsDeps = {
 	create: (input: CreateSilentPaymentLabelInput) => Promise<SilentPaymentLabelView>;
 	list: (input?: ListSilentPaymentLabelsInput) => Promise<ListSilentPaymentLabelsResult>;
 	rename: (input: RenameSilentPaymentLabelInput) => Promise<SilentPaymentLabelView>;
+};
+
+export type SilentPaymentScanSourceDeps = {
+	deleteFromNode: (input: DeleteSilentPaymentNodeAccountInput) => Promise<void>;
+	set: (input: SetSilentPaymentsScanInput) => Promise<void>;
 };
 
 function readAccountsState(model: AccountModelState): AccountsState {
@@ -67,6 +74,8 @@ export type AccountsRuntimeDeps = {
 	) => Promise<void>;
 	// BIP-352 labels of the selected account on the given (default: selected) chain. Wired by root.
 	silentPaymentLabels?: SilentPaymentLabelsDeps;
+	// Who finds Silent Payments on a chain. Wired by root.
+	silentPaymentScanSource?: SilentPaymentScanSourceDeps;
 	purgeAccountPortfolio: (accountGroupId: string) => Promise<void>;
 	purgeAccountWalletConnectSessions: (accountGroupIds: readonly string[]) => Promise<void>;
 };
@@ -77,6 +86,12 @@ export function createAccountsInternalHandlers(deps: AccountsRuntimeDeps): Reque
 			throw new Error("Silent Payment labels are not supported in this runtime");
 		}
 		return deps.silentPaymentLabels;
+	};
+	const requireScanSource = (): SilentPaymentScanSourceDeps => {
+		if (!deps.silentPaymentScanSource) {
+			throw new Error("Silent Payment scan modes are not supported in this runtime");
+		}
+		return deps.silentPaymentScanSource;
 	};
 
 	return {
@@ -279,6 +294,10 @@ export function createAccountsInternalHandlers(deps: AccountsRuntimeDeps): Reque
 				message.data as import("@/core/accounts/application/accounts-rpc/model/types").RescanSilentPaymentsInput,
 			);
 		},
+		[accountsRpc.methods.setSilentPaymentsScan]: (message) =>
+			requireScanSource().set(message.data as SetSilentPaymentsScanInput),
+		[accountsRpc.methods.deleteSilentPaymentNodeAccount]: (message) =>
+			requireScanSource().deleteFromNode(message.data as DeleteSilentPaymentNodeAccountInput),
 		[accountsRpc.methods.listSilentPaymentLabels]: (message) =>
 			requireLabels().list(message.data as ListSilentPaymentLabelsInput | undefined),
 		[accountsRpc.methods.createSilentPaymentLabel]: (message) =>

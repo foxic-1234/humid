@@ -6,6 +6,7 @@ import type {
 	ActivityPage,
 	CreateAccountInput,
 	CreateSilentPaymentLabelInput,
+	DeleteSilentPaymentNodeAccountInput,
 	EstimateMaxSendInput,
 	EstimateMaxSendResult,
 	GetActivityInput,
@@ -23,6 +24,7 @@ import type {
 	SendTransferInput,
 	SendTransferResult,
 	SetSelectedAccountInput,
+	SetSilentPaymentsScanInput,
 	SilentPaymentLabelView,
 	TransferReview,
 } from "./model/types";
@@ -86,6 +88,16 @@ function rescanSilentPayments(
 	return requestBackground<void>(accountsRpc.methods.rescanSilentPayments, input);
 }
 
+/** Choose who finds Silent Payments on a chain; the scan goes on that way at once. */
+function setSilentPaymentsScan(input: SetSilentPaymentsScanInput): Promise<void> {
+	return requestBackground<void>(accountsRpc.methods.setSilentPaymentsScan, input);
+}
+
+/** Delete the account and its scan key from the chain's scan node, and withdraw the consent. */
+function deleteSilentPaymentNodeAccount(input: DeleteSilentPaymentNodeAccountInput): Promise<void> {
+	return requestBackground<void>(accountsRpc.methods.deleteSilentPaymentNodeAccount, input);
+}
+
 function listSilentPaymentLabels(
 	input?: ListSilentPaymentLabelsInput,
 ): Promise<ListSilentPaymentLabelsResult> {
@@ -133,6 +145,7 @@ function removeWallet(input: RemoveWalletInput): Promise<AccountsState> {
 export const accountsClient = {
 	createAccount,
 	createSilentPaymentLabel,
+	deleteSilentPaymentNodeAccount,
 	estimateMaxSend,
 	getActivity,
 	getPortfolio,
@@ -151,4 +164,5 @@ export const accountsClient = {
 	revealRecoveryPhrase,
 	sendTransfer,
 	setSelected,
+	setSilentPaymentsScan,
 };

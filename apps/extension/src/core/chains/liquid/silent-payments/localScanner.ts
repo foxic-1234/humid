@@ -39,6 +39,8 @@ import {
 } from "./explorer";
 import { MAX_SILENT_PAYMENT_LABELS, SP_CHANGE_LABEL_INDICES } from "./labelLimits";
 import { adoptSilentPaymentLabels } from "./labels";
+import { resolveScanSource, scanSourceKey } from "./scanSource";
+import { finishScanTiming, noteServerFailure, startScanTiming } from "./scanTimings";
 import {
 	clearSilentPaymentSpendCheck,
 	expireUnconfirmedSilentPaymentSpend,
@@ -66,7 +68,6 @@ import {
 	type TrackedSilentPaymentUtxo,
 } from "./store";
 import {
-	buildTweakServerApi,
 	fetchTweakServerBlocks,
 	fetchTweakServerInfo,
 	type TweakServerBlock,
@@ -207,10 +208,15 @@ const seenMempoolTxids = new Map<string, Set<string>>();
 /** Bumped by every rescan: a run started under an older generation must not move the cursor. */
 const scanGenerations = new Map<string, number>();
 /**
- * The birthday of each account's latest rescan. A run the rescan superseded in the middle of a
- * write puts the rescan's state back, as its write may have landed after the rescan's.
+ * Each account's latest rescan: its birthday and the generation it began. A run the rescan
+ * superseded in the middle of a write puts the rescan's state back, as its write may have landed
+ * after the rescan's.
  */
-const rescanResets = new Map<string, number>();
+const rescanResets = new Map<string, { birthday: number; generation: number }>();
+/** The scan source each account was last scanned with (see `followScanSource`). */
+const scanSources = new Map<string, string>();
+/** The chain each account's catch-up reads its settings from; removing it ends the catch-up. */
+const catchUpChains = new Map<string, LiquidChainRecord>();
 /** Blocks a second each account's last run scanned, for the time left the wallet shows. */
 const scanRates = new Map<string, number>();
 /**
@@ -275,6 +281,8 @@ export function resetLocalScannerForTesting(): void {
 	seenMempoolTxids.clear();
 	scanGenerations.clear();
 	rescanResets.clear();
+	scanSources.clear();
+	catchUpChains.clear();
 	scanRates.clear();
 	scanRatesRestored = undefined;
 	persistedScanRates = {};
@@ -1117,8 +1125,9 @@ const TWEAK_SERVER_PAUSE_MS = 15 * 60_000;
 async function resolveTweakServer(
 	chain: LiquidChainRecord,
 ): Promise<{ api: string; low: number; high: number } | undefined> {
-	const api = buildTweakServerApi(chain);
-	if (!api || (tweakServerPausedUntil.get(api) ?? 0) > Date.now()) return undefined;
+	const source = resolveScanSource(chain.settings);
+	if (source.mode !== "tweak-server" || tweakServerPaused(chain)) return undefined;
+	const { api } = source;
 	try {
 		const info = await fetchTweakServerInfo(api);
 		if (!tweakServerServes(info, chain) || info.startHeight === null || !info.tip) {
@@ -1132,7 +1141,7 @@ async function resolveTweakServer(
 }
 
 /** Block time and fee of a spending transaction, for the activity feed; best effort. */
-async function fetchSpendDetails(
+export async function fetchSpendDetails(
 	explorerApi: string,
 	txid: string,
 ): Promise<
@@ -1442,7 +1451,7 @@ export async function heightAtOrBefore(
  * wallet may have, so it starts a day before the earlier of its earliest LWK transaction and the
  * date the user gave for it. With neither: 30 days back.
  */
-async function defaultBirthdayHeight(
+export async function defaultBirthdayHeight(
 	explorerApi: string,
 	tipHeight: number,
 	restoredWallet: RestoredWallet | undefined,
@@ -1471,6 +1480,8 @@ async function defaultBirthdayHeight(
  */
 export async function syncFromExplorer(options: {
 	birthdayHeight?: number;
+	/** A run of the catch-up: it takes more blocks from the explorer than a refresh does. */
+	catchUp?: boolean;
 	chain: LiquidChainRecord;
 	/** Scan forward from this height, never newest first (tests and benchmarks). */
 	forceFromHeight?: number;
@@ -1487,6 +1498,7 @@ export async function syncFromExplorer(options: {
 }): Promise<ExplorerScanResult> {
 	const {
 		birthdayHeight,
+		catchUp = false,
 		chain,
 		forceFromHeight,
 		maxBlocks,
@@ -1512,9 +1524,9 @@ export async function syncFromExplorer(options: {
 		if (isSuperseded()) return false;
 		await write();
 		if (!isSuperseded()) return true;
-		const birthday = rescanResets.get(scanKey);
-		if (birthday !== undefined) {
-			await applyRescanReset(chain.id, silentPaymentAddress, birthday);
+		const reset = rescanResets.get(scanKey);
+		if (reset && reset.generation > generation) {
+			await applyRescanReset(chain.id, silentPaymentAddress, reset.birthday);
 		}
 		return false;
 	};
@@ -1772,6 +1784,8 @@ export async function syncFromExplorer(options: {
 			const backfillStartedAt = backfill?.nextHeight;
 
 			const updateProgress = (state: "backfilling" | "synced" | "error", errorMessage?: string) => {
+				// The card already shows the scan that took over.
+				if (isSuperseded()) return;
 				const newBlocksLeft = Math.max(0, tipHeight - lastSuccessfulHeight);
 				const history = backfill
 					? {
@@ -1830,7 +1844,8 @@ export async function syncFromExplorer(options: {
 			};
 			updateProgress("backfilling");
 
-			const batchLimit = maxBlocks ?? MAX_SCAN_BLOCKS_PER_RUN;
+			const batchLimit =
+				maxBlocks ?? (catchUp ? CATCH_UP_MAX_BLOCKS_PER_RUN : MAX_SCAN_BLOCKS_PER_RUN);
 			const endHeight = Math.min(tipHeight, startHeight + batchLimit - 1);
 			let blocksLeft = batchLimit;
 			let scanHaltedDueToError = false;
@@ -2025,6 +2040,9 @@ export async function syncFromExplorer(options: {
 			// while one is scanned, as going forward. Blocks a tweak server has indexed are read from it
 			// in long windows; the explorer serves the rest, and all of them if the server fails.
 			let tweakServer = backfill ? await resolveTweakServer(chain) : undefined;
+			if (backfill && tweakServerPaused(chain)) {
+				void noteServerFailure(chain.id, silentPaymentAddress);
+			}
 			if (tweakServer && maxBlocks === undefined) {
 				blocksLeft = Math.max(blocksLeft, TWEAK_SERVER_BLOCKS_PER_RUN);
 			}
@@ -2046,6 +2064,7 @@ export async function syncFromExplorer(options: {
 				);
 				const pending = fetchServerWindow(server.api, from, top).catch(() => {
 					tweakServerPausedUntil.set(server.api, Date.now() + TWEAK_SERVER_PAUSE_MS);
+					void noteServerFailure(chain.id, silentPaymentAddress);
 					tweakServer = undefined;
 					return explorerBackfillWindow(stopHeight, top, budget);
 				});
@@ -2164,8 +2183,10 @@ export async function syncFromExplorer(options: {
 				} catch (err) {
 					// A block the tweak server named that the explorer does not hold, or a chain of its
 					// own: the next runs read from the explorer for a while.
-					if (serverInUse)
+					if (serverInUse) {
 						tweakServerPausedUntil.set(serverInUse, Date.now() + TWEAK_SERVER_PAUSE_MS);
+						void noteServerFailure(chain.id, silentPaymentAddress);
+					}
 					scanHaltedDueToError = true;
 					updateProgress("error", describeExplorerError(err, "Failed to scan block", explorerApis));
 					break;
@@ -2192,6 +2213,10 @@ export async function syncFromExplorer(options: {
 			// The time budget or block cap may end the run before the tip or the backfill's end.
 			const done = forwardCaughtUp && !backfill;
 			updateProgress(done ? "synced" : "backfilling");
+			if (done) {
+				const { mode } = resolveScanSource(chain.settings);
+				await finishScanTiming(chain.id, silentPaymentAddress, mode, tipHeight);
+			}
 
 			const historyWaits =
 				forwardCaughtUp && backfill !== null && explorerHistoryAllowance(explorerApi) < 2;
@@ -2237,12 +2262,49 @@ export async function rescanFromExplorer(options: {
 	const { birthdayHeight, chain, silentPaymentAddress } = options;
 	const scanKey = buildScanKey(chain.id, silentPaymentAddress);
 	const normalizedHeight = Math.max(0, Math.trunc(birthdayHeight));
-	scanGenerations.set(scanKey, (scanGenerations.get(scanKey) ?? 0) + 1);
-	rescanResets.set(scanKey, normalizedHeight);
+	const generation = (scanGenerations.get(scanKey) ?? 0) + 1;
+	scanGenerations.set(scanKey, generation);
+	rescanResets.set(scanKey, { birthday: normalizedHeight, generation });
+	const source = resolveScanSource(chain.settings);
+	// A rescan is the user's word to try the server again.
+	if (source.mode === "tweak-server") tweakServerPausedUntil.delete(source.api);
 	await applyRescanReset(chain.id, silentPaymentAddress, normalizedHeight);
 	lastMempoolScanAt.delete(scanKey);
 	seenMempoolTxids.delete(scanKey);
 	setSilentPaymentLocalScanProgress(chain.id, silentPaymentAddress, null);
+	await startScanTiming(chain.id, silentPaymentAddress, source.mode, normalizedHeight);
+}
+
+/**
+ * Notice that the user chose another scan source: the run still reading from the old one stops at
+ * its next write, keeping what it has scanned, and the scan goes on from there with the new one.
+ */
+export function followScanSource(chain: LiquidChainRecord, silentPaymentAddress: string): void {
+	const scanKey = buildScanKey(chain.id, silentPaymentAddress);
+	const source = resolveScanSource(chain.settings);
+	const key = scanSourceKey(source);
+	const previous = scanSources.get(scanKey);
+	scanSources.set(scanKey, key);
+	if (previous === undefined || previous === key) return;
+	scanGenerations.set(scanKey, (scanGenerations.get(scanKey) ?? 0) + 1);
+	if (source.mode === "tweak-server") tweakServerPausedUntil.delete(source.api);
+	setSilentPaymentLocalScanProgress(chain.id, silentPaymentAddress, null);
+	catchUpWakers.get(scanKey)?.();
+}
+
+/** End the account's catch-up after its current run: a scan node took over. */
+export function stopExplorerCatchUp(chainId: string, silentPaymentAddress: string): void {
+	const scanKey = buildScanKey(chainId, silentPaymentAddress);
+	catchUpChains.delete(scanKey);
+	catchUpWakers.get(scanKey)?.();
+}
+
+/** Whether the chain's tweak server failed lately, so the explorer serves the scan meanwhile. */
+export function tweakServerPaused(chain: LiquidChainRecord): boolean {
+	const source = resolveScanSource(chain.settings);
+	return (
+		source.mode === "tweak-server" && (tweakServerPausedUntil.get(source.api) ?? 0) > Date.now()
+	);
 }
 
 /**
@@ -2290,8 +2352,8 @@ function pauseCatchUp(
  * Keep running `syncFromExplorer` until the cursor reaches the tip or the vault locks, so a long
  * backlog (an explicit rescan, a wallet offline for days) is not limited to one run per portfolio
  * refresh. A failed run is retried after a growing pause, however many fail. One catch-up per
- * account; a second call joins the running one, which follows a rescan's reset cursor. The scan
- * key copy it holds is wiped when it ends.
+ * account; a second call joins the running one, which follows a rescan's reset cursor and takes up
+ * the chain settings of the call. The scan key copy it holds is wiped when it ends.
  */
 export function startExplorerCatchUp(options: {
 	chain: LiquidChainRecord;
@@ -2319,6 +2381,7 @@ export function startExplorerCatchUp(options: {
 		silentPaymentAddress,
 	} = options;
 	const scanKey = buildScanKey(chain.id, silentPaymentAddress);
+	catchUpChains.set(scanKey, chain);
 	const existing = activeCatchUps.get(scanKey);
 	if (existing) {
 		return existing;
@@ -2340,11 +2403,14 @@ export function startExplorerCatchUp(options: {
 		try {
 			let failures = 0;
 			while (await isSilentPaymentStoreUnlocked()) {
+				const current = catchUpChains.get(scanKey);
+				if (!current) return;
 				let status: ExplorerScanResult["status"];
 				try {
 					({ status } = await syncFromExplorer({
-						chain,
-						maxBlocks: maxBlocksPerRun ?? CATCH_UP_MAX_BLOCKS_PER_RUN,
+						catchUp: true,
+						chain: current,
+						maxBlocks: maxBlocksPerRun,
 						recipientKeys: localKeys,
 						restoredWallet,
 						silentPaymentAddress,
@@ -2370,6 +2436,7 @@ export function startExplorerCatchUp(options: {
 		} finally {
 			zeroizeBuffer(localKeys.scanKey.privateKey);
 			activeCatchUps.delete(scanKey);
+			catchUpChains.delete(scanKey);
 		}
 	})();
 

@@ -5,11 +5,15 @@ import type {
 import type { LiquidChainRecord } from "../chains/LiquidChainRecord";
 import type { LiquidPortfolio, LiquidUtxoSnapshot } from "../contract";
 import {
+	followScanSource,
 	type RestoredWallet,
 	startExplorerCatchUp,
+	stopExplorerCatchUp,
 	syncFromExplorer,
 	wakeExplorerCatchUp,
 } from "./localScanner";
+import { followScanNode, retargetScanNodeFollow } from "./scanNodeSync";
+import { resolveScanSource } from "./scanSource";
 import {
 	getSilentPaymentLabels,
 	getTrackedSilentPaymentUtxos,
@@ -29,8 +33,26 @@ export function setExplorerScanWaitForTesting(ms = DEFAULT_EXPLORER_SCAN_WAIT_MS
 }
 
 /**
+ * The outcome of a scan, or "running" if it takes longer than a refresh waits. A run near the tip
+ * ends in a second or two; a longer one (a backlog, a slow server) does not hold the refresh, which
+ * shows what is stored so far.
+ */
+async function withinScanWait<T>(scan: Promise<T>): Promise<T | "running"> {
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	const outcome = await Promise.race([
+		scan,
+		new Promise<"running">((resolve) => {
+			timer = setTimeout(() => resolve("running"), explorerScanWaitMs);
+		}),
+	]);
+	clearTimeout(timer);
+	return outcome;
+}
+
+/**
  * Augment a portfolio snapshot with the account's tracked Silent Payment UTXOs, found by the
- * wallet's own scan over the block explorer (`syncFromExplorer`).
+ * wallet's own scan over the block explorer (`syncFromExplorer`) or, if the user chose one and
+ * agreed to it, by a scan node (`followScanNode`).
  *
  * The SP store is readable only while the vault is unlocked. While it is locked, the SP outputs
  * of `previous` (the last saved portfolio) are carried over, so a locked refresh does not drop them.
@@ -56,36 +78,32 @@ export async function augmentPortfolioWithSilentPayments(
 	}
 
 	if (recipientKeys) {
-		const run = syncFromExplorer({
-			chain,
-			recipientKeys,
-			restoredWallet,
-			silentPaymentAddress,
-		}).then(
-			({ status }) => status,
-			(explorerErr: unknown) => {
-				console.warn("[sp-portfolio] Wallet explorer scan failed:", explorerErr);
-				return "failed" as const;
-			},
-		);
-		// A run near the tip ends in a second or two; a longer one (a backlog, a slow explorer)
-		// does not hold the refresh, which shows what is stored so far.
-		let timer: ReturnType<typeof setTimeout> | undefined;
-		const status = await Promise.race([
-			run,
-			new Promise<"running">((resolve) => {
-				timer = setTimeout(() => resolve("running"), explorerScanWaitMs);
-			}),
-		]);
-		clearTimeout(timer);
-		// The explorer answers again: a catch-up paused after failed runs ("Retry now") goes on now.
-		if (status !== "halted" && status !== "failed") {
-			wakeExplorerCatchUp(chain.id, silentPaymentAddress);
-		}
-		// A backlog longer than one run, a run still going, or a failed run keeps going in the
-		// background (a failure after a pause); its finds show up on the next refresh.
-		if (status !== "synced" && status !== "waiting") {
-			void startExplorerCatchUp({ chain, recipientKeys, restoredWallet, silentPaymentAddress });
+		const account = { chain, recipientKeys, restoredWallet, silentPaymentAddress };
+		followScanSource(chain, silentPaymentAddress);
+		retargetScanNodeFollow(chain, silentPaymentAddress);
+		if (resolveScanSource(chain.settings).mode === "scan-node") {
+			stopExplorerCatchUp(chain.id, silentPaymentAddress);
+			// Goes on in the background past the wait, until the node has searched everything.
+			await withinScanWait(followScanNode(account));
+		} else {
+			const status = await withinScanWait(
+				syncFromExplorer(account).then(
+					(run) => run.status,
+					(explorerErr: unknown) => {
+						console.warn("[sp-portfolio] Wallet explorer scan failed:", explorerErr);
+						return "failed" as const;
+					},
+				),
+			);
+			// The explorer answers again: a catch-up paused after failed runs ("Retry now") goes on now.
+			if (status !== "halted" && status !== "failed") {
+				wakeExplorerCatchUp(chain.id, silentPaymentAddress);
+			}
+			// A backlog longer than one run, a run still going, or a failed run keeps going in the
+			// background (a failure after a pause); its finds show up on the next refresh.
+			if (status !== "synced" && status !== "waiting") {
+				void startExplorerCatchUp(account);
+			}
 		}
 	}
 

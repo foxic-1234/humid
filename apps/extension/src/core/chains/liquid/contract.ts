@@ -100,6 +100,8 @@ export type LiquidAccountRuntime = {
 		params: RescanSilentPaymentsInput,
 	) => Promise<void>;
 	/** The account's BIP-352 labels (m >= 1) on `input.chain`. */
+	/** Delete the account from the chain's scan node, which the user had agreed to. */
+	deleteSilentPaymentNodeAccount?: (input: ResolveLiquidWalletAccountInput) => Promise<void>;
 	listSilentPaymentLabels?: (
 		input: ResolveLiquidWalletAccountInput,
 	) => Promise<ListSilentPaymentLabelsResult>;

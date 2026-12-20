@@ -16,7 +16,10 @@ import type {
 } from "@/core/accounts/application/accounts-rpc/model/types";
 import type { Caip25Scopes } from "@/core/caip25";
 import { addUnlockedChainRecord } from "@/core/chains/application/chain-store/addChainRecord";
-import { getUnlockedChainStoreState } from "@/core/chains/application/chain-store/secureChainStore";
+import {
+	getUnlockedChainStoreState,
+	setUnlockedChainRecord,
+} from "@/core/chains/application/chain-store/secureChainStore";
 import {
 	buildLiquidDappAccountScope,
 	resolveAccountGroupIdsForIdentifiers,
@@ -45,6 +48,7 @@ import { createInjectedRpcHandlers } from "@/core/extension-background/injected-
 import {
 	createInternalRpcHandlers,
 	type SilentPaymentLabelsDeps,
+	type SilentPaymentScanSourceDeps,
 	syncWalletVaultAuthStore,
 } from "@/core/extension-background/internal-rpc";
 import { createPortfolioSyncEngine } from "@/core/extension-background/portfolio-sync/createPortfolioSyncEngine";
@@ -264,12 +268,13 @@ const init = async () => {
 	): Promise<
 		import("@/core/accounts/application/accounts-rpc/model/types").SilentPaymentScanStatusResult
 	> => {
-		const selected = await resolveSelectedLiquidAccount();
+		const selected = await resolveSelectedLiquidAccountOn(input?.chainId);
 		return (
 			liquidChainGroup.accountRuntime.getSilentPaymentScanStatus?.(selected.input, input) ?? {
 				chainId: input?.chainId ?? selected.input.chain.id,
 				currentHeight: 0,
 				isScanning: false,
+				mode: "wallet" as const,
 				percentage: 100,
 				state: "idle",
 				tipHeight: 0,
@@ -281,7 +286,7 @@ const init = async () => {
 	const rescanSilentPayments = async (
 		input: import("@/core/accounts/application/accounts-rpc/model/types").RescanSilentPaymentsInput,
 	): Promise<void> => {
-		const selected = await resolveSelectedLiquidAccount();
+		const selected = await resolveSelectedLiquidAccountOn(input.chainId);
 		await liquidChainGroup.accountRuntime.rescanSilentPayments?.(selected.input, input);
 
 		void portfolioSync.refresh().catch((err) => {
@@ -318,6 +323,51 @@ const init = async () => {
 				(await resolveSelectedLiquidAccountOn(input.chainId)).input,
 				input,
 			),
+	};
+
+	const saveSilentPaymentsScan: SilentPaymentScanSourceDeps["set"] = async ({ chainId, scan }) => {
+		const { input: account } = await resolveSelectedLiquidAccountOn(chainId);
+		await setUnlockedChainRecord(
+			parseLiquidChainRecord({
+				...account.chain,
+				settings: { ...account.chain.settings, silentPaymentsScan: scan },
+			}),
+		);
+
+		const selected = await resolveSelectedLiquidAccount();
+		// A refresh under way still scans the old way: another one follows it.
+		const stale = portfolioSync.isSyncing(`${selected.accountGroupId}::${selected.chainId}`);
+		void portfolioSync
+			.refresh()
+			.then(() => (stale ? portfolioSync.refresh() : undefined))
+			.catch((err) => {
+				console.warn("[liquid-sync] refresh after a scan mode change failed:", err);
+			});
+	};
+
+	const silentPaymentScanSource: SilentPaymentScanSourceDeps = {
+		deleteFromNode: async ({ chainId }) => {
+			const { input: account } = await resolveSelectedLiquidAccountOn(chainId);
+			const scan = account.chain.settings.silentPaymentsScan;
+			if (!scan) return;
+			// The consent goes first, so no refresh registers the account again behind the deletion.
+			await saveSilentPaymentsScan({
+				chainId: account.chain.id,
+				scan: {
+					...scan,
+					consentedScanNodeUrl: undefined,
+					mode: scan.mode === "scan-node" ? "wallet" : scan.mode,
+				},
+			});
+			try {
+				await liquidChainGroup.accountRuntime.deleteSilentPaymentNodeAccount?.(account);
+			} catch (err) {
+				// The node still holds the key: keep what the user needs to try again.
+				await saveSilentPaymentsScan({ chainId: account.chain.id, scan });
+				throw err;
+			}
+		},
+		set: saveSilentPaymentsScan,
 	};
 
 	const estimateMaxSend = async (input: EstimateMaxSendInput): Promise<EstimateMaxSendResult> =>
@@ -614,6 +664,7 @@ const init = async () => {
 				},
 				rescanSilentPayments,
 				silentPaymentLabels,
+				silentPaymentScanSource,
 			}),
 
 			...createDappConnectInternalHandlers({ getAccountModel, registry: accountRegistry }),

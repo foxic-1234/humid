@@ -34,13 +34,39 @@ export type LiquidChainBackend = {
 	concurrency?: number;
 };
 
+/**
+ * How Silent Payments are found:
+ * - `wallet`: the wallet reads every block from the explorer;
+ * - `tweak-server`: the wallet still checks every payment, a server hands it the block data;
+ * - `scan-node`: a server with the account's scan key looks for the payments.
+ */
+export const SILENT_PAYMENT_SCAN_MODES = {
+	WALLET: "wallet",
+	TWEAK_SERVER: "tweak-server",
+	SCAN_NODE: "scan-node",
+} as const;
+
+export type SilentPaymentScanMode =
+	(typeof SILENT_PAYMENT_SCAN_MODES)[keyof typeof SILENT_PAYMENT_SCAN_MODES];
+
+export type SilentPaymentsScanSettings = {
+	mode: SilentPaymentScanMode;
+	tweakServerUrl?: string;
+	scanNodeUrl?: string;
+	/**
+	 * The node the user agreed to hand the scan key to. The consent covers that one node: with
+	 * another `scanNodeUrl` nothing is sent until the user agrees again.
+	 */
+	consentedScanNodeUrl?: string;
+};
+
 export type LiquidChainSettings = {
 	network: LiquidNetworkKind;
 	policyAsset?: string;
 	backend: LiquidChainBackend;
 	explorerUrl?: string;
-	/** A Silent Payments tweak server, which speeds up scanning a long history. */
-	tweakServerUrl?: string;
+	/** Who finds Silent Payments; without it the wallet does, through the explorer alone. */
+	silentPaymentsScan?: SilentPaymentsScanSettings;
 };
 
 export type LiquidChainRecord = ChainRecord<LiquidChainSettings> & {
@@ -93,7 +119,18 @@ const liquidChainRecordSchema = z.object({
 		policyAsset: z.string().min(1).optional(),
 		backend: liquidChainBackendSchema,
 		explorerUrl: z.string().min(1).optional(),
-		tweakServerUrl: z.string().min(1).optional(),
+		silentPaymentsScan: z
+			.object({
+				mode: z.enum([
+					SILENT_PAYMENT_SCAN_MODES.WALLET,
+					SILENT_PAYMENT_SCAN_MODES.TWEAK_SERVER,
+					SILENT_PAYMENT_SCAN_MODES.SCAN_NODE,
+				]),
+				tweakServerUrl: z.string().optional(),
+				scanNodeUrl: z.string().optional(),
+				consentedScanNodeUrl: z.string().optional(),
+			})
+			.optional(),
 	}),
 });
 

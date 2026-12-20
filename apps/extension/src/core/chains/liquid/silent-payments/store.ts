@@ -1,5 +1,7 @@
 import type { SecureVaultStorage } from "@/core/secure-vault/types";
 
+import type { SilentPaymentScanMode } from "../chains/LiquidChainRecord";
+
 export type TrackedSilentPaymentUtxo = {
 	address: string; // One-time stealth Taproot address (e.g. tex1p... or ex1p...)
 	amountSats: string;
@@ -57,6 +59,8 @@ const SP_BACKFILL_KEY_PREFIX = "sp_backfill_";
 const SP_SPENT_INDEX_KEY_PREFIX = "sp_spent_index_";
 const SP_BIRTHDAY_KEY_PREFIX = "sp_birthday_";
 const SP_LABELS_KEY_PREFIX = "sp_labels_";
+const SP_NODE_CURSOR_KEY_PREFIX = "sp_node_cursor_";
+const SP_SCAN_TIMINGS_KEY_PREFIX = "sp_scan_timings_";
 
 export type SilentPaymentBlockCursor = {
 	blockHash: string;
@@ -71,6 +75,8 @@ export type SilentPaymentScanPhases = {
 	fallbackExplorerDown?: boolean;
 	/** A newest-first scan of older blocks, which runs after the newest ones are checked. */
 	history?: { done: number; total: number };
+	/** A scan node's first block, if the account's payments may begin before it. */
+	missingBelow?: number;
 	/** Blocks between the cursor and the chain tip still to check. */
 	newBlocksLeft?: number;
 };
@@ -359,6 +365,38 @@ export async function rollBackSilentPaymentBlocks(
 			if (touched) changed++;
 		}
 		if (changed > 0) await storeSetItem(SP_STORAGE_KEY, list);
+	});
+	return changed;
+}
+
+/**
+ * Put one output in the state the explorer reports after a reorg, which the scan node announces
+ * without saying whether the funding or the spending block was replaced: an unconfirmed funding
+ * transaction reverts the confirmation, an output nothing spends any more becomes unspent. Returns
+ * whether the record changed.
+ */
+export async function rollBackSilentPaymentUtxo(
+	txid: string,
+	outputIndex: number,
+	explorer: { fundingConfirmed: boolean; spent: boolean },
+): Promise<boolean> {
+	let changed = false;
+	await updateTrackedSilentPaymentUtxo(txid, outputIndex, (target) => {
+		if (!explorer.fundingConfirmed && target.confirmed) {
+			target.confirmed = false;
+			target.blockTime = null;
+			delete target.blockHeight;
+			changed = true;
+		}
+		if (!explorer.spent && target.spent) {
+			target.spent = false;
+			target.spentInTxid = undefined;
+			target.spentBlockTime = undefined;
+			delete target.spentBlockHeight;
+			target.spentFeeSats = undefined;
+			delete target.spentSeenAt;
+			changed = true;
+		}
 	});
 	return changed;
 }
@@ -796,5 +834,82 @@ export async function updateSilentPaymentLabels(
 		const next = await update(labels);
 		await storeSetItem(key, next);
 		return next;
+	});
+}
+
+const accountKey = (prefix: string, chainId: string, silentPaymentAddress: string) =>
+	`${prefix}${chainId}_${silentPaymentAddress.toLowerCase()}`;
+
+/** The last event applied of a scan node, which numbers an account's events on its own. */
+export type SilentPaymentNodeCursor = { nodeUrl: string; seq: number };
+
+/** The number of the last event of this node the wallet applied; 0 before the first. */
+export async function getSilentPaymentNodeCursor(
+	chainId: string,
+	silentPaymentAddress: string,
+	nodeUrl: string,
+): Promise<number> {
+	const cursor = await storeGetItem<SilentPaymentNodeCursor>(
+		accountKey(SP_NODE_CURSOR_KEY_PREFIX, chainId, silentPaymentAddress),
+	);
+	return cursor?.nodeUrl === nodeUrl && typeof cursor.seq === "number" ? cursor.seq : 0;
+}
+
+export async function saveSilentPaymentNodeCursor(
+	chainId: string,
+	silentPaymentAddress: string,
+	cursor: SilentPaymentNodeCursor,
+): Promise<void> {
+	return withStoreLock(() =>
+		storeSetItem(accountKey(SP_NODE_CURSOR_KEY_PREFIX, chainId, silentPaymentAddress), cursor),
+	);
+}
+
+/** One finished rescan: how long a scan mode took for how many blocks, by the clock. */
+export type SilentPaymentScanTiming = {
+	blocks: number;
+	finishedAt: number;
+	fromHeight: number;
+	seconds: number;
+	/** The tweak server failed on the way, so part of the blocks came from the explorer. */
+	serverFailed?: true;
+};
+
+/** The last finished rescan of each scan mode, and the one under way. */
+export type SilentPaymentScanTimings = {
+	last: Partial<Record<SilentPaymentScanMode, SilentPaymentScanTiming>>;
+	running?: {
+		fromHeight: number;
+		mode: SilentPaymentScanMode;
+		serverFailed?: true;
+		startedAt: number;
+	};
+};
+
+export async function getSilentPaymentScanTimings(
+	chainId: string,
+	silentPaymentAddress: string,
+): Promise<SilentPaymentScanTimings> {
+	const stored = await storeGetItem<SilentPaymentScanTimings>(
+		accountKey(SP_SCAN_TIMINGS_KEY_PREFIX, chainId, silentPaymentAddress),
+	).catch(() => null);
+	return stored?.last ? stored : { last: {} };
+}
+
+/** Change the account's scan timings; `update` returning undefined leaves them alone. */
+export async function updateSilentPaymentScanTimings(
+	chainId: string,
+	silentPaymentAddress: string,
+	update: (timings: SilentPaymentScanTimings) => SilentPaymentScanTimings | undefined,
+): Promise<void> {
+	return withStoreLock(async () => {
+		const timings = await getSilentPaymentScanTimings(chainId, silentPaymentAddress);
+		const next = update(timings);
+		if (next) {
+			await storeSetItem(
+				accountKey(SP_SCAN_TIMINGS_KEY_PREFIX, chainId, silentPaymentAddress),
+				next,
+			);
+		}
 	});
 }

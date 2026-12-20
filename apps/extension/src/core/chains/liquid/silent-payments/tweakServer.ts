@@ -38,21 +38,6 @@ const HEX32 = /^[0-9a-f]{64}$/;
 const TWEAK = /^0[23][0-9a-f]{64}$/;
 const SATS = /^\d{1,16}$/;
 
-/** The chain's tweak server API base, or undefined when none is set or its URL is unusable. */
-export function buildTweakServerApi(
-	chain: Pick<LiquidChainRecord, "settings">,
-): string | undefined {
-	const raw = chain.settings.tweakServerUrl;
-	if (!raw) return undefined;
-	try {
-		const parsed = new URL(raw.trim().replace(/\/+$/, ""));
-		if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return undefined;
-		return `${parsed.href.replace(/\/+$/, "")}/v1`;
-	} catch {
-		return undefined;
-	}
-}
-
 async function getJson(url: string): Promise<unknown> {
 	const res = await fetchWithTimeout(url, { credentials: "omit" }, TWEAK_SERVER_TIMEOUT_MS);
 	if (!res.ok) throw new Error(`Tweak server returned status ${res.status} for ${url}`);

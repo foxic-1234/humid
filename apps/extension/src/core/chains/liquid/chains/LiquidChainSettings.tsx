@@ -22,6 +22,7 @@ import {
 	type LiquidHttpHeader,
 } from "./LiquidChainRecord";
 import { SilentPaymentLabelsField } from "./SilentPaymentLabelsField";
+import { SilentPaymentScanModeField } from "./SilentPaymentScanModeField";
 
 function parseIntInRange(value: string, min: number, max: number): number | undefined {
 	const trimmed = value.trim();
@@ -56,7 +57,7 @@ export function LiquidChainSettings({ chain, onChange }: LiquidChainSettingsProp
 	const { data: scanStatus, refetch: refetchScanStatus } = useQuery({
 		queryKey: ["silentPaymentScanStatus", chain.id],
 		queryFn: () => accountsClient.getSilentPaymentScanStatus({ chainId: chain.id }),
-		refetchInterval: 5000,
+		refetchInterval: (query) => (query.state.data?.isScanning ? 2000 : 5000),
 	});
 	// The same words as the home screen, so the two never disagree.
 	const scanView = scanStatus ? describeScanStatus(scanStatus) : null;
@@ -115,7 +116,9 @@ export function LiquidChainSettings({ chain, onChange }: LiquidChainSettingsProp
 						<div>
 							<h3 className="text-sm font-semibold">Silent Payments (ELIP-352)</h3>
 							<p className="text-muted-foreground text-xs">
-								Scanned by this wallet; the scan key never leaves the device
+								{scanStatus?.mode === "scan-node"
+									? "Scanned by the scan node you chose, which has your scan key"
+									: "Scanned by this wallet; the scan key never leaves the device"}
 							</p>
 						</div>
 					</div>
@@ -123,6 +126,17 @@ export function LiquidChainSettings({ chain, onChange }: LiquidChainSettingsProp
 
 				<div className="flex flex-col gap-3.5 pt-1">
 					{scanView ? <LiquidScanStatusCard view={scanView} /> : null}
+
+					{scanStatus ? (
+						<SilentPaymentScanModeField
+							chain={chain}
+							onSaved={(silentPaymentsScan) => {
+								patchSettings({ silentPaymentsScan });
+								void refetchScanStatus();
+							}}
+							status={scanStatus}
+						/>
+					) : null}
 
 					{/* Rescan from Height */}
 					<UiField>
@@ -308,20 +322,6 @@ export function LiquidChainSettings({ chain, onChange }: LiquidChainSettingsProp
 					onChange={(event) => patchSettings({ explorerUrl: event.target.value || undefined })}
 				/>
 				<UiFieldDescription>Used for &ldquo;view on explorer&rdquo; links.</UiFieldDescription>
-			</UiField>
-
-			<UiField>
-				<UiFieldLabel htmlFor="liquid-tweak-server-url">Silent Payments tweak server</UiFieldLabel>
-				<UiInput
-					id="liquid-tweak-server-url"
-					placeholder="https://tweaks.example.com"
-					value={settings.tweakServerUrl ?? ""}
-					onChange={(event) => patchSettings({ tweakServerUrl: event.target.value || undefined })}
-				/>
-				<UiFieldDescription>
-					Optional. Speeds up scanning a long history: the server sends public per-block data and
-					never sees your keys. Payments are still checked against blocks from the explorer.
-				</UiFieldDescription>
 			</UiField>
 		</UiFieldGroup>
 	);

@@ -59,9 +59,11 @@ export function describeScanStatus(status: SilentPaymentScanStatusResult): ScanS
 				? `New payments show up right away; ${held.toLocaleString("en-US")} earlier ${held === 1 ? "payment returns" : "payments return"} to the balance once the search ends.`
 				: "New payments show up right away.";
 		// Hours turn into weeks without the fallback: say why, and that it is not the wallet's pace.
-		const slowed = status.fallbackExplorerDown
-			? " A backup block explorer is unreachable from this network, so the search is much slower than usual."
-			: "";
+		const slowed = status.tweakServerPaused
+			? " The tweak server does not answer, so the wallet searches through the block explorer, much more slowly."
+			: status.fallbackExplorerDown && status.mode === "wallet"
+				? " A backup block explorer is unreachable from this network, so the search is much slower than usual."
+				: "";
 		return {
 			// Between runs the last run's rate still gives the time left; without one, say it resumes.
 			detail:
@@ -75,8 +77,11 @@ export function describeScanStatus(status: SilentPaymentScanStatusResult): ScanS
 	}
 
 	if (status.state === "synced") {
+		const missing = status.missingBelow
+			? ` · the node has no blocks below #${status.missingBelow.toLocaleString("en-US")}`
+			: "";
 		return {
-			detail: `Checked up to block #${status.currentHeight.toLocaleString("en-US")}`,
+			detail: `Checked up to block #${status.currentHeight.toLocaleString("en-US")}${missing}`,
 			kind: "done",
 			title: "Private payments up to date",
 		};

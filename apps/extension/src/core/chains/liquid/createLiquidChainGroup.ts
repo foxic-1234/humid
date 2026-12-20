@@ -15,20 +15,27 @@ import {
 	buildExplorerApis,
 	countHeldSilentPaymentUtxos,
 	createSilentPaymentLabel,
+	deleteFromScanNode,
 	fallbackExplorerUnreachable,
+	followScanNode,
+	followScanSource,
 	getSilentPaymentBackfill,
 	getSilentPaymentBirthday,
 	getSilentPaymentBlockCursor,
 	getSilentPaymentLabels,
 	getSilentPaymentLocalScanProgress,
 	getSilentPaymentScanRate,
+	getSilentPaymentScanTimings,
 	renameSilentPaymentLabel,
 	rescanFromExplorer,
+	rescanFromScanNode,
+	resolveScanSource,
 	restoreExplorerLimiters,
 	type RestoredWallet,
 	type SilentPaymentLabel,
 	type SilentPaymentRecipientKeys,
 	startExplorerCatchUp,
+	tweakServerPaused,
 } from "./silent-payments";
 
 const toLabelView = ({ address, index, name }: SilentPaymentLabel) => ({ address, index, name });
@@ -218,16 +225,35 @@ export function createLiquidChainGroup(): LiquidChainGroup {
 			const chain = input.chain;
 			const chainId = scanInput?.chainId ?? chain.id;
 			const target = await accountRuntime.resolveScanTarget(input);
+			const { mode } = resolveScanSource(chain.settings);
 			try {
 				if (target.silentPaymentAddress) {
 					const address = target.silentPaymentAddress;
+					const common = {
+						mode,
+						timings: await getSilentPaymentScanTimings(chainId, address),
+						tweakServerPaused: tweakServerPaused(chain) || undefined,
+					};
 					// While older blocks are searched, the payments that search keeps out of the balance.
 					const heldPayments = () => countHeldSilentPaymentUtxos(chainId, address);
 					const progress = getSilentPaymentLocalScanProgress(chainId, address);
 					if (progress) {
 						return progress.history
-							? { ...progress, heldPayments: await heldPayments() }
-							: progress;
+							? { ...progress, ...common, heldPayments: await heldPayments() }
+							: { ...progress, ...common };
+					}
+					if (mode === "scan-node") {
+						// The node was not asked yet: the state of the wallet's own scan says nothing here.
+						return {
+							...common,
+							chainId,
+							currentHeight: 0,
+							isScanning: false,
+							percentage: 100,
+							state: "idle",
+							tipHeight: 0,
+							totalBlocksToScan: 0,
+						};
 					}
 
 					await restoreExplorerLimiters();
@@ -247,6 +273,7 @@ export function createLiquidChainGroup(): LiquidChainGroup {
 						};
 						const historyLeft = history.total - history.done;
 						return {
+							...common,
 							birthdayHeight: birthday ?? undefined,
 							chainId,
 							currentHeight: backfill.nextHeight,
@@ -266,6 +293,7 @@ export function createLiquidChainGroup(): LiquidChainGroup {
 					}
 
 					return {
+						...common,
 						birthdayHeight: birthday ?? undefined,
 						chainId,
 						currentHeight: cursor?.height ?? 0,
@@ -281,6 +309,7 @@ export function createLiquidChainGroup(): LiquidChainGroup {
 					chainId,
 					currentHeight: 0,
 					isScanning: false,
+					mode,
 					percentage: 100,
 					state: "idle",
 					tipHeight: 0,
@@ -299,18 +328,35 @@ export function createLiquidChainGroup(): LiquidChainGroup {
 					throw new Error("No Silent Payment keys available for rescan");
 				}
 
-				await rescanFromExplorer({
-					birthdayHeight,
-					chain,
-					silentPaymentAddress: target.silentPaymentAddress,
-				});
-				// Runs until the tip, not one run per refresh; it copies the scan key before this
-				// method's `finally` wipes the target's copy.
-				void startExplorerCatchUp({
+				const account = {
 					chain,
 					recipientKeys: target.silentPaymentKeys,
 					silentPaymentAddress: target.silentPaymentAddress,
-				});
+				};
+				followScanSource(chain, account.silentPaymentAddress);
+				// Both run until the tip, not one run per refresh; they copy the scan key before this
+				// method's `finally` wipes the target's copy.
+				if (resolveScanSource(chain.settings).mode === "scan-node") {
+					await rescanFromScanNode({ ...account, birthdayHeight });
+					void followScanNode(account);
+				} else {
+					await rescanFromExplorer({ ...account, birthdayHeight });
+					void startExplorerCatchUp(account);
+				}
+			} finally {
+				zeroizeRecipientKeys(target.silentPaymentKeys);
+			}
+		},
+		async deleteSilentPaymentNodeAccount(input) {
+			const target = await accountRuntime.resolveScanTarget(input);
+			try {
+				if (target.silentPaymentKeys && target.silentPaymentAddress) {
+					await deleteFromScanNode({
+						chain: input.chain,
+						recipientKeys: target.silentPaymentKeys,
+						silentPaymentAddress: target.silentPaymentAddress,
+					});
+				}
 			} finally {
 				zeroizeRecipientKeys(target.silentPaymentKeys);
 			}

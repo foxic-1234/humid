@@ -7,6 +7,13 @@ import {
 	SP_CHANGE_LABEL_INDICES,
 } from "./labelLimits";
 import {
+	fetchScanNodeStatus,
+	patchScanNodeLabels,
+	resolveScanNodeAccount,
+	ScanNodeHttpError,
+} from "./scanNodeClient";
+import { resolveScanSource } from "./scanSource";
+import {
 	getSilentPaymentLabels,
 	type SilentPaymentLabel,
 	updateSilentPaymentLabels,
@@ -36,7 +43,11 @@ function labelAddress(
 	return deriveLabeledSilentPaymentAddress(recipientKeys, index, chain.settings.network).address;
 }
 
-/** Create the next label m after the highest one the account has, and store it. */
+/**
+ * Create the next label m after the highest one the account has, and store it. A scan node looks
+ * only for the labels it knows, so in its mode the label is registered there before its address is
+ * returned, and the node gets back every label it had: it replaces its list with what it is sent.
+ */
 export async function createSilentPaymentLabel(options: {
 	chain: LiquidChainRecord;
 	name: string;
@@ -47,8 +58,22 @@ export async function createSilentPaymentLabel(options: {
 	const name = normalizeLabelName(options.name);
 	let created: SilentPaymentLabel | undefined;
 
-	await updateSilentPaymentLabels(chain.id, silentPaymentAddress, (labels) => {
-		const known = labels.map((label) => label.index);
+	await updateSilentPaymentLabels(chain.id, silentPaymentAddress, async (labels) => {
+		const account =
+			resolveScanSource(chain.settings).mode === "scan-node"
+				? resolveScanNodeAccount(chain, recipientKeys)
+				: null;
+		// null: the node does not know the account yet; the next sync registers it with every label.
+		let nodeLabels: number[] | null = null;
+		if (account) {
+			try {
+				nodeLabels = (await fetchScanNodeStatus(account)).labelIndices ?? [];
+			} catch (err) {
+				if (!(err instanceof ScanNodeHttpError && err.status === 404)) throw err;
+			}
+		}
+
+		const known = [...labels.map((label) => label.index), ...(nodeLabels ?? [])];
 		const userLabelCount = new Set(known.filter((m) => !SP_CHANGE_LABEL_INDICES.includes(m))).size;
 		if (userLabelCount >= MAX_SILENT_PAYMENT_LABELS) {
 			throw new Error(`An account can have at most ${MAX_SILENT_PAYMENT_LABELS} labels`);
@@ -56,6 +81,10 @@ export async function createSilentPaymentLabel(options: {
 		const index = Math.max(0, ...known) + 1;
 		if (index > MAX_LABEL_INDEX) {
 			throw new Error("No label index is left for this account");
+		}
+
+		if (account && nodeLabels !== null) {
+			await patchScanNodeLabels(account, [...known, index]);
 		}
 
 		created = {
@@ -94,7 +123,7 @@ export async function renameSilentPaymentLabel(options: {
 }
 
 /**
- * Keep labels that payments arrived on but this wallet does not know, as
+ * Keep labels that payments arrived on, or a scan node looks for, but this wallet does not know, as
  * after a restore from the seed: their payments are the account's, so they get a placeholder name
  * the user can change.
  */

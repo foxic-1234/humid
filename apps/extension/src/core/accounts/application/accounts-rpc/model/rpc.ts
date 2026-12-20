@@ -2,6 +2,7 @@ export const accountsRpc = {
 	methods: {
 		createAccount: "accounts.createAccount",
 		createSilentPaymentLabel: "accounts.createSilentPaymentLabel",
+		deleteSilentPaymentNodeAccount: "accounts.deleteSilentPaymentNodeAccount",
 		estimateMaxSend: "accounts.estimateMaxSend",
 		getActivity: "accounts.getActivity",
 		getPortfolio: "accounts.getPortfolio",
@@ -20,5 +21,6 @@ export const accountsRpc = {
 		revealRecoveryPhrase: "accounts.revealRecoveryPhrase",
 		sendTransfer: "accounts.sendTransfer",
 		setSelected: "accounts.setSelected",
+		setSilentPaymentsScan: "accounts.setSilentPaymentsScan",
 	},
 } as const;

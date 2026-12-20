@@ -1,3 +1,9 @@
+import type {
+	SilentPaymentScanMode,
+	SilentPaymentsScanSettings,
+} from "@/core/chains/liquid/chains/LiquidChainRecord";
+import type { SilentPaymentScanTimings } from "@/core/chains/liquid/silent-payments/store";
+
 import type { AccountGroupRecord } from "../../account-registry/model/account-group";
 import type { AccountGroupId, WalletId } from "../../account-registry/model/identifiers";
 
@@ -155,12 +161,20 @@ export type SilentPaymentScanStatusResult = {
 	/** Wallet scanning: the newest-first scan of older blocks, while one is left. */
 	history?: { done: number; total: number };
 	isScanning: boolean;
+	/** Scan node: its first block, if the account's payments may begin before it. */
+	missingBelow?: number;
+	/** Who finds the payments now; a chosen server without a usable URL or consent is not used. */
+	mode: SilentPaymentScanMode;
 	/** Wallet scanning: blocks between the cursor and the tip still to check. */
 	newBlocksLeft?: number;
 	percentage: number;
 	state: "backfilling" | "idle" | "error" | "synced";
+	/** How long the last rescan took in each mode, and the one under way. */
+	timings?: SilentPaymentScanTimings;
 	tipHeight: number;
 	totalBlocksToScan?: number;
+	/** The tweak server failed lately: the explorer serves the scan for a while. */
+	tweakServerPaused?: boolean;
 };
 
 export type GetSilentPaymentScanStatusInput = {
@@ -170,6 +184,17 @@ export type GetSilentPaymentScanStatusInput = {
 export type RescanSilentPaymentsInput = {
 	birthdayHeight: number;
 	chainId?: string;
+};
+
+/** Choose who finds Silent Payments on a chain; takes effect at once. */
+export type SetSilentPaymentsScanInput = {
+	chainId: string;
+	scan: SilentPaymentsScanSettings;
+};
+
+/** Delete the account from the scan node of a chain and withdraw the consent to it. */
+export type DeleteSilentPaymentNodeAccountInput = {
+	chainId: string;
 };
 
 /** A BIP-352 label m >= 1 of the account: its own static SP address and the user's name for it. */

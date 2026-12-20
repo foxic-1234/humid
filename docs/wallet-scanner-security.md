@@ -1,6 +1,6 @@
 # Wallet scanner: what it trusts the explorer with
 
-The extension finds its Silent Payments itself (`apps/extension/src/core/chains/liquid/silent-payments/localScanner.ts`). It reads blocks from a public Esplora server, by default Blockstream's and, as a fallback, liquid.network. Blockstream caps requests per IP by the hour, so the scanner allows itself a few hundred an hour there and reads the rest of a long scan from the fallback: over a long history most blocks come from liquid.network. Its keys never leave the device and every transaction is signed locally. An explorer cannot steal funds. It can still mislead the wallet about what it holds, and it learns something about the wallet from the requests it serves.
+The extension finds its Silent Payments itself (`apps/extension/src/core/chains/liquid/silent-payments/localScanner.ts`). It reads blocks from a public Esplora server, by default Blockstream's and, as a fallback, liquid.network. Blockstream caps requests per IP by the hour, so the scanner allows itself a few hundred an hour there and reads the rest of a long scan from the fallback: over a long history most blocks come from liquid.network. Its keys never leave the device, unless the user turns on a scan node (below), and every transaction is signed locally. An explorer cannot steal funds. It can still mislead the wallet about what it holds, and it learns something about the wallet from the requests it serves.
 
 ## What the wallet checks
 
@@ -30,7 +30,7 @@ The extension finds its Silent Payments itself (`apps/extension/src/core/chains/
 
 ## With a tweak server
 
-A chain may name a Silent Payments tweak server (**Silent Payments tweak server** in the chain settings; `apps/tweak-server` runs one over elementsd). A backfill then reads the blocks the server has indexed from it, 500 at a time, instead of listing each block on the explorer. The scan near the tip, the mempool and every block the server has not indexed still come from the explorer.
+A chain may use a Silent Payments tweak server (**How payments are found → Tweak server** in the chain settings; `apps/tweak-server` runs one over elementsd). A backfill then reads the blocks the server has indexed from it, 500 at a time, instead of listing each block on the explorer. The scan near the tip, the mempool and every block the server has not indexed still come from the explorer.
 
 For each block the server sends its hash, its parent's hash and time, the tweak `input_hash · A` and the Taproot outputs of each transaction that can pay a Silent Payment, and every spend of a Taproot output. The server learns no key: the wallet computes `S = b_scan · tweak` itself, and every wallet asks for the same blocks. It sees the IP address and which ranges are scanned, as an explorer does.
 
@@ -38,6 +38,17 @@ For each block the server sends its hash, its parent's hash and time, the tweak 
 - **What is not.** The server can leave out a tweak, an output or a spend: a payment is then missed, or a spend of an output the backfill finds is not seen (the output shows as unspent and its spend fails at broadcast), as with an explorer that lies about prevouts or the spent index. It can add a spend that did not happen to the spent index, which hides the output. A chain of its own fails the link to the anchor, a block of its own fails at the raw block: the run halts, and the server is left for 15 minutes, as it is when it does not answer or sends a malformed answer; the explorer takes over meanwhile.
 - **What the explorer learns.** Each window fetches two raw blocks, picked at random among blocks with a candidate transaction, with the blocks that matter among them: a window that pays the wallet looks like one that does not. A window with more blocks that matter than that fetches them all.
 
+## With a scan node
+
+A chain may instead hand the search over to a scan node (**How payments are found → Scan node**; `apps/scan-node`, protocol in [scan-node-protocol.md](scan-node-protocol.md)). This is the only mode in which a key leaves the device. It is off by default, and the wallet sends the key only to the address the user agreed to: the button that turns the mode on says what is shared, and the consent is stored with that address (`consentedScanNodeUrl`). Changing the address asks again.
+
+- **What the node receives.** The account's scan private key `b_scan`, its spend public key, its labels and the block to search from, over HTTPS (plain HTTP only to `localhost`). Never `b_spend`: the node cannot spend.
+- **What the node learns.** Every Silent Payment to the account, past and future, with its amount and asset, when it is spent, and the IP address of the wallet. Deleting the account stops the search, but a node that kept a copy of the key can go on: `b_scan` cannot be revoked, only left behind by moving to another account.
+- **What is checked.** The node's word is not taken for a payment. For each one it reports, the wallet fetches the transaction from the explorer, derives the output key itself, unblinds it with its own keys and records it only if it matches. A report that fails this is dropped. A reported spend or reorganization counts only once the explorer confirms it.
+- **What is not.** A node can leave a payment out or report it late. It is then missing until a rescan in another mode. A node whose index starts above the account's first block says so, and the wallet shows which blocks were not searched.
+- **What the explorer learns.** More than in the other modes: the wallet asks it for the transactions that pay it, by txid and without decoys.
+- **Leaving the mode.** Switching to another mode stops the wallet from using the node, but the node keeps the key until **Delete from node**. The settings page shows this until it is done. A node also deletes an account nobody has read for six months by default.
+
 ## Reducing the trust
 
-Set **Explorer URL** in the chain settings to an Esplora server you run (the scanner uses `<Explorer URL>/api`). A chain with its own explorer is scanned through that server alone, without public fallbacks, so all the trust above stays with your server. Run the tweak server yourself, over your own elementsd, for the same reason.
+Set **Explorer URL** in the chain settings to an Esplora server you run (the scanner uses `<Explorer URL>/api`). A chain with its own explorer is scanned through that server alone, without public fallbacks, so all the trust above stays with your server. Run the tweak server and the scan node yourself, over your own elementsd, for the same reason: `deploy/silent-payments` starts both.

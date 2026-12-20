@@ -15,12 +15,16 @@ import type { ConfirmationRequest } from "@/helpers/background";
 
 import type { ConfirmationResponder } from "../confirmations";
 import type { RequestHandlerMap } from "../transport";
-import { createAccountsInternalHandlers, type SilentPaymentLabelsDeps } from "./accounts";
+import {
+	createAccountsInternalHandlers,
+	type SilentPaymentLabelsDeps,
+	type SilentPaymentScanSourceDeps,
+} from "./accounts";
 import { createChainsInternalHandlers } from "./chains";
 import { walletVaultInternalHandlers } from "./wallet-vault";
 import { walletConnectInternalHandlers } from "./walletconnect";
 
-export type { SilentPaymentLabelsDeps } from "./accounts";
+export type { SilentPaymentLabelsDeps, SilentPaymentScanSourceDeps } from "./accounts";
 export { syncWalletVaultAuthStore } from "./wallet-vault";
 
 export type CreateInternalRpcHandlersInput = {
@@ -45,6 +49,7 @@ export type CreateInternalRpcHandlersInput = {
 	) => Promise<void>;
 	onWalletUnlocked?: () => void;
 	silentPaymentLabels?: SilentPaymentLabelsDeps;
+	silentPaymentScanSource?: SilentPaymentScanSourceDeps;
 };
 
 export function createInternalRpcHandlers({
@@ -63,6 +68,7 @@ export function createInternalRpcHandlers({
 	onWalletUnlocked,
 	rescanSilentPayments,
 	silentPaymentLabels,
+	silentPaymentScanSource,
 }: CreateInternalRpcHandlersInput): RequestHandlerMap {
 	return {
 		ping: (message) => {
@@ -108,6 +114,7 @@ export function createInternalRpcHandlers({
 			getSilentPaymentScanStatus,
 			rescanSilentPayments,
 			silentPaymentLabels,
+			silentPaymentScanSource,
 		}),
 	};
 }

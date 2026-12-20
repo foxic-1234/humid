@@ -8,6 +8,7 @@ const status = (patch: Partial<SilentPaymentScanStatusResult>): SilentPaymentSca
 	chainId: "liquid-testnet",
 	currentHeight: 2_681_973,
 	isScanning: false,
+	mode: "wallet",
 	percentage: 100,
 	state: "synced",
 	tipHeight: 2_681_973,

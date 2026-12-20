@@ -10,13 +10,20 @@ import type { LiquidChainRecord } from "../chains/LiquidChainRecord";
 import { LIQUID_TESTNET_CHAIN_ID } from "../domain/LiquidChain";
 import { resetExplorerLimiterForTesting } from "./explorer";
 import {
+	followScanSource,
+	getSilentPaymentBackfill,
+	getSilentPaymentBlockCursor,
+	getSilentPaymentScanTimings,
 	getTrackedSilentPaymentUtxos,
 	getUnspentSilentPaymentUtxos,
 	rescanFromExplorer,
 	resetLocalScannerForTesting,
 	saveTrackedSilentPaymentUtxo,
 	setSpStoreVaultForTesting,
+	startExplorerCatchUp,
+	stopExplorerCatchUp,
 	syncFromExplorer,
+	tweakServerPaused,
 } from "./index";
 import { TWEAK_SERVER_RAW_BLOCKS_PER_WINDOW, TWEAK_SERVER_WINDOW_BLOCKS } from "./localScanner";
 import {
@@ -30,7 +37,7 @@ import {
 	spendOf,
 } from "./localScannerTestChain";
 import { useMemorySpStore } from "./storeTestStorage";
-import { buildTweakServerApi, type TweakServerBlock } from "./tweakServer";
+import type { TweakServerBlock } from "./tweakServer";
 
 mock.module("../adapters/lwk/loadLwkWasm", () => ({ loadLwkWasm: async () => lwk }));
 
@@ -95,7 +102,10 @@ describe("Scanning a long history with a tweak server", () => {
 	const base = createLiquidChainRecord({ id: LIQUID_TESTNET_CHAIN_ID, name: "Liquid Testnet" });
 	const chain: LiquidChainRecord = {
 		...base,
-		settings: { ...base.settings, tweakServerUrl: "https://tweaks.test/" },
+		settings: {
+			...base.settings,
+			silentPaymentsScan: { mode: "tweak-server", tweakServerUrl: "https://tweaks.test/" },
+		},
 	};
 	const realFetch = globalThis.fetch;
 	const TIP = 2000;
@@ -175,13 +185,6 @@ describe("Scanning a long history with a tweak server", () => {
 
 	afterAll(() => {
 		setSpStoreVaultForTesting(null);
-	});
-
-	it("builds the API base from the chain's setting, and ignores an unsafe one", () => {
-		expect(buildTweakServerApi(chain)).toBe("https://tweaks.test/v1");
-		expect(buildTweakServerApi(base)).toBeUndefined();
-		const unsafe = { settings: { ...base.settings, tweakServerUrl: "javascript:alert(1)" } };
-		expect(buildTweakServerApi(unsafe)).toBeUndefined();
 	});
 
 	it("finds old and recent payments without listing the history's blocks", async () => {
@@ -363,5 +366,106 @@ describe("Scanning a long history with a tweak server", () => {
 
 		expect(await getUnspentSilentPaymentUtxos(chain.id, address)).toHaveLength(2);
 		expect(server.requests.filter((p) => p.startsWith("/v1/blocks/"))).toEqual([]);
+	});
+
+	describe("in the catch-up", () => {
+		const account = { recipientKeys: keys, silentPaymentAddress: address };
+		const timings = () => getSilentPaymentScanTimings(chain.id, address);
+
+		it("takes a history longer than its cap for explorers in one run, and times the rescan", async () => {
+			const server: Server = { requests: [] };
+			install(baseChain, server, []);
+			await rescanFromExplorer({ birthdayHeight: 100, chain, silentPaymentAddress: address });
+
+			const run = await syncFromExplorer({
+				...account,
+				catchUp: true,
+				chain,
+				// An explorer would stop the run after its window.
+				timeBudgetMs: 60_000,
+			});
+
+			expect(run.status).toBe("synced");
+			expect((await timings()).last).toEqual({
+				"tweak-server": {
+					blocks: TIP - 100 + 1,
+					finishedAt: expect.any(Number),
+					fromHeight: 100,
+					seconds: expect.any(Number),
+				},
+			});
+		});
+
+		it("says when the explorer had to serve part of a timed rescan", async () => {
+			const server: Server = { down: true, requests: [] };
+			install(baseChain, server, []);
+			await rescanFromExplorer({ birthdayHeight: 100, chain, silentPaymentAddress: address });
+
+			await runToEnd();
+
+			expect((await timings()).last["tweak-server"]?.serverFailed).toBe(true);
+			expect(tweakServerPaused(chain)).toBe(true);
+		});
+
+		it("moves to a newly chosen source without losing what it has scanned", async () => {
+			const server: Server = { requests: [] };
+			const explorer: string[] = [];
+			install(baseChain, server, explorer);
+			followScanSource(base, address);
+			await rescanFromExplorer({ birthdayHeight: 100, chain: base, silentPaymentAddress: address });
+			// The wallet alone gets through its first windows of the history.
+			await syncFromExplorer({ ...account, chain: base, maxBlocks: 200 });
+			const before = (await getSilentPaymentBackfill(chain.id, address))!;
+			expect(before.nextHeight).toBeLessThan(TIP);
+			expect(server.requests).toEqual([]);
+
+			const running = startExplorerCatchUp({ ...account, chain: base, retryDelayMs: 1 });
+			followScanSource(chain, address);
+			// Joins the running catch-up, which reads the chain's settings before each run.
+			await Promise.all([running, startExplorerCatchUp({ ...account, chain })]);
+
+			expect(await getSilentPaymentBackfill(chain.id, address)).toBeNull();
+			const highest = Math.max(
+				...server.requests
+					.filter((p) => p.startsWith("/v1/blocks/"))
+					.map((p) => Number(p.split("/").at(-1))),
+			);
+			expect(highest).toBeLessThanOrEqual(before.nextHeight);
+			expect(await getUnspentSilentPaymentUtxos(chain.id, address)).toHaveLength(2);
+			// A rescan that changed modes midway is no measurement of either.
+			expect((await timings()).last).toEqual({});
+		});
+
+		it("a change of source after a rescan does not start the rescan over", async () => {
+			const server: Server = { requests: [] };
+			install(baseChain, server, []);
+			await rescanFromExplorer({ birthdayHeight: 100, chain, silentPaymentAddress: address });
+			followScanSource(chain, address);
+			const run = syncFromExplorer({ ...account, chain });
+			// Wait until the run has saved the start of its backfill, then change the source.
+			while (!(await getSilentPaymentBackfill(chain.id, address))) await Promise.resolve();
+			followScanSource(base, address);
+			await run;
+
+			const backfill = await getSilentPaymentBackfill(chain.id, address);
+			const cursor = await getSilentPaymentBlockCursor(chain.id, address);
+			expect(backfill?.topHeight ?? cursor?.height).toBe(TIP);
+		});
+
+		it("ends when a scan node takes over", async () => {
+			const server: Server = { requests: [] };
+			install(baseChain, server, []);
+			await rescanFromExplorer({ birthdayHeight: 100, chain, silentPaymentAddress: address });
+			await syncFromExplorer({ ...account, chain, maxBlocks: 60 });
+			const backfill = await getSilentPaymentBackfill(chain.id, address);
+			const running = startExplorerCatchUp({ ...account, chain });
+			stopExplorerCatchUp(chain.id, address);
+
+			await running;
+
+			// What is left waits for the day the wallet scans by itself again.
+			expect(backfill).not.toBeNull();
+			expect(await getSilentPaymentBackfill(chain.id, address)).toEqual(backfill);
+		});
 	});
 });
