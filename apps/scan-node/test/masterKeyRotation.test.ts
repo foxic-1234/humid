@@ -13,7 +13,7 @@ import {
 import { rotateMasterKey } from "../src/accounts/rotateMasterKey";
 import { createDatabase, SqliteAdapter } from "../src/db";
 import type { DatabaseAdapter } from "../src/db/types";
-import { rotateMasterKeyCommand } from "../src/tools/rotateMasterKey";
+import { rotateMasterKeyCommand } from "../src/tools/rotateMasterKeyCommand";
 
 const OLD_KEY = "0a".repeat(32);
 const NEW_KEY = "0b".repeat(32);
