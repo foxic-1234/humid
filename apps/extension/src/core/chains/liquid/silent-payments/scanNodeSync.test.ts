@@ -1014,6 +1014,21 @@ describe("scan node client and event sync", () => {
 		const namingTx = (calls: Call[]) =>
 			calls.filter((c) => c.url.hostname !== "localhost" && /\/tx\//.test(c.url.pathname));
 
+		it("discards a payment whose parent a node that sends transactions left out", async () => {
+			const { validTx } = buildPaymentTx(keys, 0x8f);
+			const calls = mockNetwork({
+				chainView: { mempool: [validTx.txid] },
+				eventTxs: true,
+				events: [{ ...found(1, validTx.txid, []), txHex: validTx.rawHex }],
+			});
+
+			await sync();
+
+			expect(await tracked(validTx.txid)).toBeUndefined();
+			expect(await cursor()).toBe(1);
+			expect(namingTx(calls)).toEqual([]);
+		});
+
 		it("credits a mempool payment the explorer's mempool lists, without asking for it", async () => {
 			const { parentTxHex, validTx } = buildPaymentTx(keys, 0x81);
 			const calls = mockNetwork({

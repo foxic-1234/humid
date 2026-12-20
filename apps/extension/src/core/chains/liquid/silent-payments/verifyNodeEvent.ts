@@ -172,18 +172,22 @@ async function fromExplorerTx(
  *   must list it in the block the event names, or in its mempool for an event without a block.
  *   Neither request names the transaction (`locateTx`);
  * - without it (an older node), the transaction and its status come from the explorer by txid.
- * The output is then re-verified against b_scan and unblinded locally via LWK.
+ * The output is then re-verified against b_scan and unblinded locally via LWK. A node that sends
+ * transactions (`nodeSendsTxs`) sends every parent elementsd knows: a missing prevout is then not
+ * asked of the explorer, which would name the payment's parent, and the event is discarded.
  */
 export async function verifyAndUnblindEvent({
 	chain,
 	event,
 	explorerApi,
+	nodeSendsTxs = false,
 	recipientKeys,
 	silentPaymentAddress,
 }: {
 	chain: LiquidChainRecord;
 	event: ScanNodeEvent;
 	explorerApi: string;
+	nodeSendsTxs?: boolean;
 	recipientKeys: SilentPaymentRecipientKeys;
 	silentPaymentAddress: string;
 }): Promise<TrackedSilentPaymentUtxo | null> {
@@ -221,13 +225,15 @@ export async function verifyAndUnblindEvent({
 		}
 
 		// Resolve missing prevouts via Esplora if any inputs still lack prevoutScriptPubKey
-		try {
-			await resolveMissingPrevouts(spTx.vin, explorerApi);
-		} catch (err) {
-			throw new TransientVerificationError(
-				`[sp-verify] Failed to resolve missing prevouts via explorer: ${err instanceof Error ? err.message : String(err)}`,
-				err,
-			);
+		if (!nodeSendsTxs) {
+			try {
+				await resolveMissingPrevouts(spTx.vin, explorerApi);
+			} catch (err) {
+				throw new TransientVerificationError(
+					`[sp-verify] Failed to resolve missing prevouts via explorer: ${err instanceof Error ? err.message : String(err)}`,
+					err,
+				);
+			}
 		}
 
 		// Calculate transaction tweak locally
@@ -235,7 +241,7 @@ export async function verifyAndUnblindEvent({
 		try {
 			tweakResult = computeTxTweak(spTx);
 		} catch (err) {
-			if (isTransientVerificationError(err)) {
+			if (!nodeSendsTxs && isTransientVerificationError(err)) {
 				throw new TransientVerificationError(
 					`[sp-verify] Missing prevouts required to compute transaction tweak: ${err instanceof Error ? err.message : String(err)}`,
 					err,

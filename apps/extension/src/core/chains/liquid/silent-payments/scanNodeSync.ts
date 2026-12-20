@@ -206,6 +206,7 @@ async function applyEvent(
 					chain,
 					event,
 					explorerApi,
+					nodeSendsTxs,
 					recipientKeys,
 					silentPaymentAddress,
 				});
