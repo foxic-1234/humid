@@ -1,9 +1,9 @@
 import {
-	computeTxTweak,
 	MissingPrevoutError,
 	parseRawElementsTransaction,
 	type SpTransaction,
 } from "@humid/sp-core";
+import { computeTxTweak } from "@humid/sp-core/native";
 import { bytesToHex } from "@noble/hashes/utils.js";
 
 import type { TxTweakRecord } from "../db/types";

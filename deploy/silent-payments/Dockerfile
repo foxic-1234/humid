@@ -23,6 +23,9 @@ RUN bun install --frozen-lockfile --production \
 
 FROM oven/bun:1.3.14-alpine AS runtime
 WORKDIR /app
+# The services multiply curve points in libsecp256k1 through Bun's FFI, tens of times faster than
+# their JavaScript fallback; the log's "Curve arithmetic" line names the one in use.
+RUN apk add --no-cache libsecp256k1
 ENV NODE_ENV=production HOST=0.0.0.0
 COPY --from=deps /app ./
 COPY packages/sp-core ./packages/sp-core

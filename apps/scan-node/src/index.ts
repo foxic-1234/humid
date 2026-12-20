@@ -1,3 +1,5 @@
+import { pointMultiplierBackend } from "@humid/sp-core/native";
+
 import { LocalKmsProvider } from "./accounts/kms";
 import { ELIP352_ACTIVATION } from "./accounts/validation";
 import { BackfillWorker } from "./backfill/backfillWorker";
@@ -37,6 +39,7 @@ export async function main() {
 	logger.info(
 		`Starting Silent Payments Scan Node on ${config.network} from height ${config.startHeight}...`,
 	);
+	logger.info(`Curve arithmetic: ${pointMultiplierBackend()}`);
 
 	const db = createDatabase(config.dbPath);
 	if (!config.kmsLocalMasterKey || !/^[0-9a-f]{64}$/i.test(config.kmsLocalMasterKey)) {

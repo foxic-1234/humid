@@ -1,10 +1,10 @@
 import {
 	K_MAX,
-	matchTxForRecipient,
 	parseRawElementsTransaction,
 	precomputeLabelPoints,
 	type SpTransaction,
 } from "@humid/sp-core";
+import { matchTxForRecipient } from "@humid/sp-core/native";
 import { hexToBytes } from "@noble/hashes/utils.js";
 
 import { decryptAccountScanPriv, type KmsProvider } from "../accounts/kms";
